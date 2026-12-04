@@ -851,6 +851,10 @@ static class Tests
         Equal(null, n.Todos[0].Owner, "empty owner is none");
         Equal("Strip", string.Join(",", n.Terms[0].Heard), "the correct spelling isn't a mishearing");
         Equal(null, NotesEngine.Parse("not json", [], 0), "garbage");
+        Check(Enumerable.Range(1, 5).Select(NotesEngine.RetryAfter).SequenceEqual([45.0, 90, 180, 360, 360]), "failed live updates wait longer each time");
+        Equal(60, NotesEngine.LiveEnd(0, 720), "a live update sends at most one batch of new lines");
+        Equal(720, NotesEngine.LiveEnd(700, 720), "the last batch ends at the newest line");
+        Equal(720, NotesEngine.LiveEnd(900, 720), "covered past the end stays at the end");
         Equal(null, NotesEngine.Parse("{}", [], 0), "empty notes");
     }
 
