@@ -705,6 +705,9 @@ static class Tests
         Check(!ListenEngine.Continues(last, 1.5, new Heard("en", "next", null)), "a long gap doesn't");
         Check(!ListenEngine.Continues(new TranscriptLine { Src = "Done.", SrcLang = "en" }, 0.1, new Heard("en", "Next", null)), "after a full stop doesn't");
         Check(!ListenEngine.Continues(last, 0.1, new Heard("ja", "はい", null)), "another language doesn't");
+        Check(ListenEngine.DstFor("en", "en", "es") == "es", "speech already in the target goes into my language");
+        Check(ListenEngine.DstFor("es", "en", "es") == "en", "my language still goes into the target");
+        Check(ListenEngine.DstFor("en", "en", "en") == "en", "same target and mine stays as is");
         Equal("我们完成了迁移", ListenEngine.Join("我们完成了", "迁移", "zh-CN"), "CJK joins without a space");
         Equal("a b", ListenEngine.Join("a ", " b", "en"), "others with one space");
     }

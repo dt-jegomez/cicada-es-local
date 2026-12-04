@@ -76,6 +76,9 @@ public sealed class ListenEngine
 
     public string Target => settings.TargetCode;
 
+    public static string DstFor(string srcLang, string target, string mine) =>
+        srcLang == target && mine != target ? mine : target;
+
     public bool Room { get; private set; }
 
     public bool RoomSide { get; }
@@ -351,7 +354,8 @@ public sealed class ListenEngine
     void Record(Segment seg, Heard heard)
     {
         var id = SessionId!;
-        var target = Target;
+        var target = DstFor(heard.Lang, Target, settings.MyCode);
+        var translation = target == Target ? heard.Translation : null;
         if (!RoomSide && Echo is { } echo)
         {
             var at = EmittedAt(seg);
@@ -384,7 +388,7 @@ public sealed class ListenEngine
             if (last is not null && Continues(last, seg.Start - lastEnd, heard) && (voice is null || last.Voice is null || voice == last.Voice))
             {
                 last.Src = Join(last.Src, heard.Original, heard.Lang);
-                last.Dst = last.Dst is null || heard.Translation is null ? null : Join(last.Dst, heard.Translation, target);
+                last.Dst = last.Dst is null || translation is null ? null : Join(last.Dst, translation, target);
                 line = last;
                 joined = true;
             }
@@ -393,7 +397,7 @@ public sealed class ListenEngine
                 line = new TranscriptLine
                 {
                     Id = $"h{++lineCount}-{(RoomSide ? RoomIDs : 0) + seg.Index}", T = Math.Round(offset + seg.Start, 3), Speaker = "them",
-                    Src = heard.Original, Dst = heard.Translation, SrcLang = heard.Lang, DstLang = target, Voice = voice,
+                    Src = heard.Original, Dst = translation, SrcLang = heard.Lang, DstLang = target, Voice = voice,
                     Via = RoomSide || settings.ListensToRoom ? "room" : null,
                 };
                 last = line;
