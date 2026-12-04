@@ -76,6 +76,9 @@ public sealed class ListenEngine
 
     public string Target => settings.TargetCode;
 
+    public static string DstFor(string srcLang, string target, string mine) =>
+        srcLang == target && mine != target ? mine : target;
+
     public bool Room { get; private set; }
 
     public bool RoomSide { get; }
@@ -351,7 +354,8 @@ public sealed class ListenEngine
     void Record(Segment seg, Heard heard)
     {
         var id = SessionId!;
-        var target = Target;
+        var target = DstFor(heard.Lang, Target, settings.MyCode);
+        var translation = target == Target ? heard.Translation : null;
         if (!RoomSide && Echo is { } echo)
         {
             var at = EmittedAt(seg);
@@ -378,7 +382,7 @@ public sealed class ListenEngine
         }
 
         var off = settings.TranslationOff;
-        var given = off ? null : heard.Translation;
+        var given = off ? null : translation;
         TranscriptLine line;
         bool joined = false;
         lock (gate)

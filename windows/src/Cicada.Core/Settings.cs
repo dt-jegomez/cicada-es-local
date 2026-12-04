@@ -54,6 +54,7 @@ public sealed class AppSettings
     [JsonPropertyName("cableSpeakerNotified")] public bool CableSpeakerNotified { get; set; }
 
     [JsonIgnore] public string TargetCode => Target == "system" ? Languages.FromSystem(CultureInfo.CurrentUICulture.Name) : Target;
+    [JsonIgnore] public string MyCode => SpeakFrom == "system" ? Languages.FromSystem(CultureInfo.CurrentUICulture.Name) : SpeakFrom;
     public AIConfig AIConfig() => Cicada.AIConfig.From(this);
     [JsonIgnore] public string NotesCode => NotesLanguage == "system" ? TargetCode : NotesLanguage;
 
