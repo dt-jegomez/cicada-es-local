@@ -967,7 +967,7 @@
 "已译回你的语言" = "Traducido de vuelta a tu idioma";
 "未检查" = "Sin comprobar";
 "需要 Ling key" = "Necesita clave de Ling";
-"%lld%% 词对上" = "Coinciden el %lld%% de las palabras";
+"%lld%% 词对上" = "Palabras que coinciden: %lld%%";
 "松开后" = "Tras soltar";
 "对方听到第一个字" = "hasta que oyen la primera palabra";
 "改回虚拟麦克风并重试" = "Vuelve al micrófono virtual y reintenta";
