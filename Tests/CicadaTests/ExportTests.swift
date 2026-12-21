@@ -41,17 +41,10 @@ import Testing
 
     @Test func originalOnlyLeavesTranslationsOut() {
         let md = TranscriptExport.markdown(session, originalOnly: true)
-        #expect(md.contains("**[00:01] 对方**  
-Hello.
-
-"))
+        #expect(md.contains("**[00:01] 对方**  \nHello.\n\n"))
         #expect(!md.contains("你好。"))
-        let cues = TranscriptExport.srt(session, originalOnly: true).components(separatedBy: "
-
-").filter { !$0.isEmpty }
-        #expect(cues[0] == "1
-00:00:01,500 --> 00:00:03,250
-Hello.")
+        let cues = TranscriptExport.srt(session, originalOnly: true).components(separatedBy: "\n\n").filter { !$0.isEmpty }
+        #expect(cues[0] == "1\n00:00:01,500 --> 00:00:03,250\nHello.")
         #expect(!TranscriptExport.html(session, originalOnly: true).contains("你好。"))
     }
 }

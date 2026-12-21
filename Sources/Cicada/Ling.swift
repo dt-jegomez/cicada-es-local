@@ -514,7 +514,6 @@ final class LingClient: ObservableObject {
             if simulate == .rateLimited { rateLimitedAt = Date() }
             throw simulate
         }
-        let host = Self.server(c.base)
         let gate = gate(c.base)
         let generation = settingsGeneration
         let call = CallLabel(provider: c.provider.id.rawValue, model: model ?? c.textModel,
