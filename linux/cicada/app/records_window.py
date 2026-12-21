@@ -7,9 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
-from ..core import aac, roommic, session_store, speakers, transcript_search
+from ..core import aac, correction, notes as notesmod, roommic, session_store, speakers, transcript_search
 from ..core.strings import L, LF
-from ..core.support import SOURCES, TARGETS, Log, clock
+from ..core.support import SOURCES, TARGETS, Log, Paths, clock
 from . import share_dialog, ui
 
 LANG_NAMES = {code: name for name, code in SOURCES + TARGETS}
@@ -528,7 +528,7 @@ class RecordsWindow(Gtk.Window):
         heads.pack_start(self._section_title(L("纪要")), True, True, 0)
         trans = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         trans.pack_start(self._section_title("%s %d" % (L("文字记录"), len(s.lines))), True, True, 0)
-        if any(l.dst and l.dst != l.shown for l in s.lines):
+        if any(l.dst and l.dst != l.shown and l.dst != l.src for l in s.lines):
             def mode(v):
                 self.mode = v
                 self.show_detail()
@@ -818,7 +818,8 @@ class RecordsWindow(Gtk.Window):
                                      LF("%lld 句", len(s.lines)), langs, place)
 
     def _notes_state(self, s, live):
-        return (id(s.notes), s.notes.updatedAt if s.notes else None, self.app.notes.working_id == s.id, live)
+        return (id(s.notes), s.notes.updatedAt if s.notes else None, s.notes.final if s.notes else None,
+                self.app.notes.working_id == s.id, live, self.app.ling.has_key)
 
     def _update_detail(self, s, live) -> None:
         if self._audio_state(s, live) != self._built_key[3]:
@@ -1162,9 +1163,15 @@ class RecordsWindow(Gtk.Window):
 
         def current():
             return self.app.store.get(sid)
+
+        def copy_id():
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(sid, -1)
+
         items = []
         for label, action in ((L("重命名…"), lambda: current() and self.rename(current())),
                               (L("恢复自动标题"), lambda: self.app.store.rename(sid, "")),
+                              (L("重新整理纪要"), lambda: self._generate(sid)),
+                              (L("复制记录 ID"), copy_id),
                               (L("删除"), lambda: current() and self.delete(current()))):
             item = Gtk.MenuItem(label=label)
             item.connect("activate", lambda _i, a=action: a())
@@ -1174,9 +1181,15 @@ class RecordsWindow(Gtk.Window):
 
         def update(*_):
             cur = current()
+            live = sid == self.app.store.live
             renamed = cur is not None and (cur.renamed if cur.renamed is not None else not cur.title.startswith("会议 "))
             items[1].set_visible(bool(renamed and cur.notes is not None and cur.notes.title))
-            items[2].set_sensitive(sid != self.app.store.live)
+            can_notes = bool(cur is not None and cur.lines and not live and self.app.ling.has_key)
+            items[2].set_label(L("生成纪要") if cur is None or cur.notes is None or cur.notes.is_empty else L("重新整理纪要"))
+            items[2].set_visible(can_notes)
+            items[2].set_sensitive(self.app.notes.working_id != sid)
+            items[3].set_visible(bool(Paths.dev))
+            items[4].set_sensitive(not live)
             return False
         update()
         b = Gtk.MenuButton()
@@ -1213,12 +1226,24 @@ class RecordsWindow(Gtk.Window):
                 b.set_halign(Gtk.Align.START)
                 col.pack_start(ui.gap(b, 12), False, False, 0)
             return col
+        if not live and working:
+            col.pack_start(ui.gap(ui.status_line("waiting", L("正在整理完整版纪要…")), 10), False, False, 0)
+        elif not live and not n.final:
+            if self.app.ling.has_key:
+                col.pack_start(ui.gap(ui.status_line("info", L("速记版纪要 · 完整版还没生成"), L("整理完整版"),
+                                                     lambda sid=s.id: self._generate(sid)), 10), False, False, 0)
+            else:
+                col.pack_start(ui.gap(ui.status_line("info", L("速记版纪要 · 完整版还没生成"), L("去填 key"),
+                                                     lambda: self.app.show_settings(ai=True)), 10), False, False, 0)
         if n.summary:
             summary = ui.panel(ui.pad(ui.text(n.summary, 14, "body", selectable=True, width_chars=50), 13, 16), "summarycard")
             col.pack_start(ui.gap(summary, 10), False, False, 0)
         for t in n.topics:
             row = ui.hbox(10, ui.chip(clock(t.start)))
-            row.pack_start(ui.text(t.title, 14, "ink", bold=True, selectable=True, width_chars=40), True, True, 0)
+            t_lbl = ui.text(notesmod.shortened_title(t.title), 14, "ink", bold=True, selectable=True, width_chars=40)
+            if len(t.title) > notesmod.TOPIC_TITLE_LIMIT:
+                t_lbl.set_tooltip_text(t.title)
+            row.pack_start(t_lbl, True, True, 0)
             col.pack_start(ui.gap(row, 22), False, False, 0)
             if t.summary:
                 col.pack_start(ui.gap(ui.text(t.summary, 12, "tertiary", selectable=True, width_chars=50), 4), False, False, 0)
@@ -1231,20 +1256,44 @@ class RecordsWindow(Gtk.Window):
                 col.pack_start(ui.gap(line, 6), False, False, 0)
         cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         cards.set_homogeneous(True)
-        for title, items in ((L("结论"), [c.text for c in n.conclusions]),
-                             (L("待办"), ["☐ " + t.with_owner for t in n.todos])):
+        for title, items in ((L("结论"), [(c.text, c.t) for c in n.conclusions]),
+                             (L("待办"), [("☐ " + t.with_owner, t.t) for t in n.todos])):
             if not items:
                 continue
             inner = ui.vbox(6, ui.text(title, 12, "tertiary", bold=True, wrap=False))
-            for it in items:
-                inner.pack_start(ui.text(it, 13, "ink", selectable=True, width_chars=22), False, False, 0)
+            for text_val, ts in items:
+                if ts is not None:
+                    r = ui.hbox(6)
+                    r.pack_start(ui.text(text_val, 13, "ink", selectable=True, width_chars=22), True, True, 0)
+                    jump = Gtk.Button()
+                    jump.add(ui.text(clock(ts), 11, "link", wrap=False, ellipsize=False))
+                    jump.set_relief(Gtk.ReliefStyle.NONE)
+                    jump.set_valign(Gtk.Align.START)
+                    ui.classes(jump, "timelink")
+                    jump.connect("clicked", lambda *_a, sid=s.id, at=ts: self._jump_to(sid, at))
+                    r.pack_end(jump, False, False, 0)
+                    inner.pack_start(r, False, False, 0)
+                else:
+                    inner.pack_start(ui.text(text_val, 13, "ink", selectable=True, width_chars=22), False, False, 0)
             ui.pad(inner, 14, 16)
             cards.pack_start(ui.panel(inner, "softcard"), True, True, 0)
         if cards.get_children():
             col.pack_start(ui.gap(cards, 24), False, False, 0)
-        if working:
+        if working and live:
             col.pack_start(ui.gap(ui.helper(L("正在整理纪要…")), 14), False, False, 0)
         return col
+
+    def _jump_to(self, sid: str, t: float) -> None:
+        s = self.app.store.get(sid)
+        if s is None or not s.lines or getattr(self, "_sid", None) != sid:
+            return
+        idx = next((i for i, l in enumerate(s.lines) if l.t >= t - 1), len(s.lines) - 1)
+        self._more_rows_until(idx + 1)
+        if 0 <= idx < len(self._rows):
+            row = self._rows[idx][1]
+            GLib.idle_add(lambda: self._centre(row) or False)
+        if self.player is not None:
+            self.play_line(s.lines[idx])
 
     def _transcript_column(self, s) -> Gtk.Widget:
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -1255,7 +1304,7 @@ class RecordsWindow(Gtk.Window):
         def mode(v):
             self.mode = v
             self.show_detail()
-        has_dst = any(l.dst and l.dst != l.shown for l in s.lines)
+        has_dst = any(l.dst and l.dst != l.shown and l.dst != l.src for l in s.lines)
         if has_dst:
             head.pack_end(ui.segmented([("both", L("双语")), ("dst", L("只看译文"))], self.mode, mode), False, False, 0)
         self.fix_banner = ui.vbox(0)
@@ -1481,7 +1530,8 @@ class RecordsWindow(Gtk.Window):
             if self._places and l.speaker != "me":
                 label = ui.hbox(6, label, ui.place_tag(l))
             texts.pack_start(label, False, False, 0)
-        translated = l.dst and l.dst != l.shown
+        distinct_dst = l.dst if (l.dst and l.dst != l.shown and l.dst != l.src) else None
+        translated = bool(distinct_dst)
         terms = self._terms if l.id in self._match_set else []
         found = l.id == self._current
         selectable = []
@@ -1489,7 +1539,7 @@ class RecordsWindow(Gtk.Window):
             texts.pack_start(self._line_editor(l), False, False, 0)
         else:
             if translated:
-                dst = ui.marked(l.dst, terms, 13, "ink", found, lang=l.dstLang, width_chars=46)
+                dst = ui.marked(distinct_dst, terms, 13, "ink", found, lang=l.dstLang, width_chars=46)
                 dst.set_selectable(True)
                 selectable.append(dst)
                 texts.pack_start(dst, False, False, 0)
@@ -1500,7 +1550,7 @@ class RecordsWindow(Gtk.Window):
                 selectable.append(src)
                 texts.pack_start(src, False, False, 0)
             tools = ui.hbox(8)
-            applied = [(l.id, f) for f in l.fixes or [] if f.applied]
+            applied = [(l.id, f) for f in l.fixes or [] if f.applied and correction.apply([f], l.src)[1]]
             if applied:
                 tools.pack_start(ui.fixed_words(applied, lambda i, f: self.app.fixes.revert(f, i, self._sid)), False, False, 0)
             edit = Gtk.Button(label=L("改这句…"))
@@ -1699,7 +1749,7 @@ class RecordsWindow(Gtk.Window):
         live = self.app.listen.listening and self.app.listen.session_id == s.id
         fx = self.app.fixes
         waiting = [] if live else fx.pending(s.id)
-        fixed = sum(1 for l in s.lines for f in l.fixes or [] if f.applied)
+        fixed = sum(len(correction.apply(l.fixes or [], l.src)[1]) for l in s.lines)
         key = (s.id, live, fixed, len(waiting), (waiting[0][0].id, waiting[0][1].from_, waiting[0][1].to) if waiting else None)
         if key == getattr(self, "_banner_key", None):
             return

@@ -222,6 +222,7 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
         fun liveEnd(covered: Int, count: Int): Int = minOf(count, minOf(covered, count) + LIVE_BATCH)
         const val MAX_TOPICS = 8
         const val LIVE_MAX_TOPICS = 12
+        const val TOPIC_TITLE_LIMIT = 48
         const val TOPIC_SUMMARY_LIMIT = 160
         const val EDITABLE_TOPICS = 2
 
@@ -231,11 +232,21 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
             val own = returned.filter { it.title !in fixed }
             var tail = if (kept.isEmpty()) own else own.takeLast(old.size - kept.size + 1)
             if (tail.isEmpty()) return old
-            tail.forEach { it.summary = shortened(it.summary) }
+            var floor = kept.lastOrNull()?.start ?: 0.0
+            for (t in tail) {
+                t.title = shortenedTitle(t.title)
+                t.summary = shortened(t.summary)
+                if (t.start < floor) t.start = floor
+                t.pointTimes?.let { times ->
+                    val valid = times.map { if (it != null && it >= floor) it else null }.toMutableList()
+                    t.pointTimes = if (valid.any { it != null }) valid else null
+                }
+                floor = t.start
+            }
             tail = capped(tail, LIVE_MAX_TOPICS - minOf(kept.size, 1))
             while (kept.size + tail.size > LIVE_MAX_TOPICS && kept.size >= 2) {
                 val ends = kept.drop(1).map { it.start } + tail[0].start
-                val i = (0 until kept.size - 1).minBy { ends[it + 1] - kept[it].start }
+                val i = (0 until kept.size - 1).minBy { maxOf(0.0, ends[it + 1] - kept[it].start) }
                 kept[i] = joined(kept[i], kept[i + 1])
                 kept.removeAt(i + 1)
             }
@@ -246,10 +257,49 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
             val fromA = minOf(a.points.size, maxOf(2, 4 - b.points.size))
             val fromB = minOf(b.points.size, 4 - fromA)
             val times = (0 until fromA).map { a.pointTime(it) } + (0 until fromB).map { b.pointTime(it) }
-            val gap = if (a.summary.isEmpty() || a.summary.last() in "。！？；") "" else " "
-            return NoteTopic(start = a.start, title = "${a.title} / ${b.title}", summary = a.summary + gap + b.summary,
+            return NoteTopic(start = a.start, title = shortenedTitle("${a.title} / ${b.title}"),
+                             summary = joinedSummary(a.summary, b.summary),
                              points = (a.points.take(fromA) + b.points.take(fromB)).toMutableList(),
                              pointTimes = if (times.any { it != null }) times.toMutableList() else null, fishbone = a.fishbone ?: b.fishbone)
+        }
+
+        fun shortenedTitle(title: String): String {
+            val limit = TOPIC_TITLE_LIMIT
+            val parts = title.split(" / ")
+                .map { it.trim().trim('…') }
+                .filter { it.isNotEmpty() }
+            if (parts.isEmpty()) return title
+            if (parts.size == 1) {
+                val one = parts[0]
+                return if (one.length <= limit) one else one.take(limit).trim() + "…"
+            }
+            val kept = mutableListOf<String>()
+            var length = 0
+            for (p in parts) {
+                val next = if (kept.isEmpty()) p.length else length + 3 + p.length
+                if (kept.isNotEmpty() && next > limit) break
+                kept.add(p)
+                length = next
+            }
+            val joined = kept.joinToString(" / ")
+            if (kept.size < parts.size) {
+                val base = if (joined.length > limit) joined.take(limit).trim() else joined
+                return base + "…"
+            }
+            return joined
+        }
+
+        fun joinedSummary(a: String, b: String): String {
+            val limit = TOPIC_SUMMARY_LIMIT
+            if (a.isEmpty()) return shortened(b)
+            if (b.isEmpty()) return shortened(a)
+            val gap = if (a.last() in "。！？；") "" else " "
+            val combined = a + gap + b
+            if (combined.length <= limit) return combined
+            val head = combined.take(limit)
+            val end = head.lastIndexOfAny("。！？；.!?;".toCharArray())
+            if (end >= 10) return head.take(end + 1)
+            return shortened(combined)
         }
 
         fun capped(topics: List<NoteTopic>, count: Int): List<NoteTopic> {
@@ -278,14 +328,39 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
         fun carryTimes(old: MeetingNotes, next: MeetingNotes) {
             val known = HashMap<String, Double>()
             for (t in old.topics) for (i in t.points.indices) t.pointTime(i)?.let { known.putIfAbsent(t.points[i], it) }
-            for (t in next.topics) {
-                val times = t.points.mapIndexed { i, p -> min(t.pointTime(i), known[p]) }.toMutableList()
+            for ((ti, t) in next.topics.withIndex()) {
+                val floor = if (ti > 0) next.topics[ti - 1].start else 0.0
+                if (t.start < floor) t.start = floor
+                val times = t.points.mapIndexed { i, p ->
+                    listOfNotNull(t.pointTime(i), known[p]).filter { it >= floor }.minOrNull()
+                }.toMutableList()
                 t.pointTimes = if (times.any { it != null }) times else null
-                times.filterNotNull().minOrNull()?.let { if (it < t.start) t.start = it }
+                times.filterNotNull().minOrNull()?.let { if (it < t.start) t.start = maxOf(floor, it) }
             }
-            val items = HashMap<String, Double>()
-            for (i in old.conclusions + old.todos) i.t?.let { items.putIfAbsent(i.text, it) }
-            for (i in next.conclusions + next.todos) i.t = min(i.t, items[i.text])
+            val items = HashMap<String, Pair<Double?, Int>>()
+            for (i in old.conclusions + old.todos) {
+                if (i.t != null || i.support > 0) items.putIfAbsent(i.text, i.t to i.support)
+            }
+            for (i in next.conclusions + next.todos) {
+                items[i.text]?.let { (prevT, prevSupport) ->
+                    i.t = min(i.t, prevT)
+                    if (i.support == 0) i.support = prevSupport
+                }
+            }
+            val branches = HashMap<String, Pair<Double?, Int>>()
+            for (t in old.topics) {
+                for (b in t.fishbone?.branches ?: emptyList()) {
+                    if (b.t != null || b.support > 0) branches.putIfAbsent("${b.label}\u001F${b.detail}", b.t to b.support)
+                }
+            }
+            for (t in next.topics) {
+                for (b in t.fishbone?.branches ?: emptyList()) {
+                    branches["${b.label}\u001F${b.detail}"]?.let { (prevT, prevSupport) ->
+                        b.t = min(b.t, prevT)
+                        if (b.support == 0) b.support = prevSupport
+                    }
+                }
+            }
         }
 
         private fun min(a: Double?, b: Double?) = if (a == null) b else if (b == null) a else minOf(a, b)
@@ -317,7 +392,7 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
                 p += "Current notes (JSON${if (frozen > 0) ", latest topics only" else ""}):\n$current\n\n"
             }
             if (context < from) p += "Already covered (context only):\n" + (context until from).joinToString("\n") { line(it) } + "\n\n"
-            p += "${if (final) "Transcript" else "New lines"} (id, mm:ss, speaker 对方=the other side / 你=me / a name or 说话人N=one person on the other side, told apart by voice and possibly wrong / 未识别=someone on the other side not identified, text). Speech recognition makes mistakes, often in names: correct them from context, and write a public figure's name as the news spells it.\n"
+            p += "${if (final) "Transcript" else "New lines"} (exact line id as shown in brackets${if (from > 0) ", starting at L${from + 1}" else ""}, mm:ss, speaker 对方=the other side / 你=me / a name or 说话人N=one person on the other side, told apart by voice and possibly wrong when several people share a mic / 未识别=someone on the other side not identified, text). Speech recognition makes mistakes, often in names: correct them from context, and write a public figure's name as the news spells it. Distinguish greetings (\"大家好，X老师好，我是Y\" means the speaker is Y, not X), and if a new person introduces themselves under an existing 说话人N, attribute their remarks to their own name.\n"
             p += (from until lines.size).joinToString("\n") { line(it) }
             if (final && from < lines.size) {
                 val span = lines.last().t - lines[from].t
@@ -347,9 +422,9 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
                 "- Topics in time order, ${if (frozen > 0) "returning only the topics in the current notes and at most one new one after them" else "at most $MAX_TOPICS in total"}. A topic is a stretch of the meeting, usually 3-10 minutes, not a single remark: start a new one only when the subject clearly changes and the current topic started at least 2 minutes before the newest line${if (final) "" else "; add at most one new topic per update"}. Otherwise add to the current one, and merge small neighbouring topics. Keep earlier topics as they are unless new lines correct them. The last topic is the one being discussed now.\n" +
                 "- A topic's summary is one sentence on the whole topic, at most 40 Chinese characters or 25 words: as the topic grows, rewrite it; never append to it or narrate what came next (\"最新\", \"又\", \"补充\", \"then\", \"later\").\n" +
                 "- At most 4 points per topic, each one short phrase. Merge rather than repeat.\n" +
-                "- At most 5 conclusions and only real to-dos (often none).\n" +
-                "- Add a fishbone only to a topic that discusses causes, reasons or factors (3-5 branches); otherwise null.\n" +
-                "- Every topic, point, branch, conclusion and to-do needs evidence: the ids of the lines that say it. Never state anything the transcript does not say.\n" +
+                "- At most 5 conclusions across the whole meeting (keep important earlier takeaways rather than replacing them with minor remarks from the last lines) and only real to-dos (often none).\n" +
+                "- Add a fishbone (with a clear non-empty question and 3-5 branches) only to a topic that genuinely analyses multiple causes, reasons or factors of a problem; leave it null on introductions, narratives and most topics.\n" +
+                "- Every topic, point, branch, conclusion and to-do needs evidence: the exact bracketed ids (e.g. L12) of the lines that say it. Never state anything the transcript does not say. Never write raw labels like \"未识别\" or \"未识别者\" in the notes.\n" +
                 "- terms: at most 10 in total, replacing less useful ones rather than adding: first names the transcript misspells (heard), then the people, places and jargon a reader would not know. Leave out what everyone knows (a famous company, index or politician) unless it was misheard. name is the correct spelling in the transcript's language (no translation in brackets); heard lists only the wrong forms the transcript used, and only of that same thing: a name said again and again in one spelling that context doesn't tie to a known one (\"我们 twoty\", \"our platform\") is a thing of its own, its own term with that spelling, not a mishearing of a similar name; note is a few words.\n" +
                 "- Write the meeting title and every summary, title, point, branch, conclusion and to-do in $language, even when the transcript is in another language. Only term names keep the transcript's spelling.\n" +
                 "- Write about what was said, never about the transcript or recognition quality.\n" +
@@ -384,7 +459,7 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
         fun thinned(topics: List<NoteTopic>, count: Int, end: Double): List<NoteTopic> {
             val list = topics.toMutableList()
             while (list.size > maxOf(1, count)) {
-                fun span(i: Int) = (if (i + 2 < list.size) list[i + 2].start else end) - list[i].start
+                fun span(i: Int) = maxOf(0.0, (if (i + 2 < list.size) list[i + 2].start else end) - list[i].start)
                 val pairs = 0 until list.size - 1
                 val same = pairs.firstOrNull { subject(list[it].title) == subject(list[it + 1].title) }
                 val at = same ?: pairs.minBy { span(it) }
@@ -449,10 +524,19 @@ class NotesEngine(private val ling: LingClient, private val store: SessionStore)
                 if (topicTitle.isEmpty()) continue
                 var fish: Fishbone? = null
                 t["fishbone"].obj()?.let { f ->
-                    val branches = objects(f["branches"]).map { br ->
-                        FishboneBranch(label = s(br["label"]), detail = s(br["detail"]), t = time(br["evidence"]) ?: br["t"].num(), support = support(br["evidence"]))
-                    }.filter { it.label.isNotEmpty() }.toMutableList()
-                    if (branches.size >= 2) fish = Fishbone(s(f["question"]), branches)
+                    val branches = objects(f["branches"]).mapNotNull { br ->
+                        val label = s(br["label"])
+                        if (label.isEmpty()) return@mapNotNull null
+                        val ev = support(br["evidence"])
+                        val prev = br["support"].int() ?: 0
+                        val bt = time(br["evidence"]) ?: br["t"].num()
+                        FishboneBranch(label = label, detail = s(br["detail"]), t = bt,
+                                       support = if (ev > 0) ev else if (bt != null) maxOf(0, prev) else 0)
+                    }.take(5).toMutableList()
+                    val question = s(f["question"])
+                    if (branches.size >= 2 && (question.isNotEmpty() || branches.any { it.support > 0 })) {
+                        fish = Fishbone(question, branches)
+                    }
                 }
                 val points = mutableListOf<String>()
                 val pointTimes = mutableListOf<Double?>()

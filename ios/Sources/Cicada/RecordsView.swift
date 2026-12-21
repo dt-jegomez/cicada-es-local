@@ -209,12 +209,21 @@ struct RecordGroups: View {
     }
 
     @ViewBuilder private func menu(_ s: Session) -> some View {
+        let live = s.id == model.store.liveID
+        let status = model.importer.status(of: s)
+        let working = status != nil && status != .unfinished
+        if !s.lines.isEmpty, !live, !working, model.ling.hasKey {
+            Button { model.notes.generate(for: s.id) } label: {
+                Label(s.notes?.isEmpty ?? true ? L("生成纪要") : L("重新整理纪要"), systemImage: "arrow.triangle.2.circlepath")
+            }
+            .disabled(model.notes.generatingID != nil)
+        }
         if s.renamed ?? !s.title.hasPrefix("会议 "), s.notes?.title != nil {
             Button { model.rename(s.id, to: "") } label: { Label("恢复自动标题", systemImage: "arrow.uturn.backward") }
         }
         RetranscribeMenu(importer: model.importer, session: s)
         Button(role: .destructive) { model.deleteSession(s.id) } label: { Label("删除", systemImage: "trash") }
-            .disabled(s.id == model.store.liveID)
+            .disabled(live)
     }
 }
 

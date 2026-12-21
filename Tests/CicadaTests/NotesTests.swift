@@ -188,4 +188,74 @@ import Testing
         #expect(first == ["李雷", "Cicada", "Kubernetes", "OpenAI", "张三", "王总"])
         for _ in 0..<20 { #expect(FixTermsView.fixedWords(s).map(\.word) == first) }
     }
+
+    @Test func outOfOrderTailTimestampDoesNotCollapseSettledTopics() {
+        let starts: [Double] = [74, 300, 700, 1200, 1800, 2400, 3000, 3500, 4000, 4400, 4700, 4900]
+        let old = starts.enumerated().map { topic($0.element, "议题\($0.offset)") }
+        let bogus = topic(107.5, "新议题行号错成L5", ["要点A", "要点B"], [107.5, 5050])
+        var next = MeetingNotes()
+        next.topics = NotesEngine.merge(old, frozen: 10, returned: [old[10], old[11], bogus])
+        var prev = MeetingNotes()
+        prev.topics = old
+        NotesEngine.carryTimes(from: prev, into: &next)
+        #expect(next.topics.count == NotesEngine.liveMaxTopics)
+        #expect(zip(next.topics, next.topics.dropFirst()).allSatisfy { $0.start <= $1.start })
+        #expect(next.topics.last?.start ?? 0 >= 4900)
+        #expect(next.topics.last?.pointTimes == [nil, 5050])
+        #expect(next.topics[0].title == "议题0 / 议题1")
+    }
+
+    @Test func repeatedJoinsCapTitleAndSummaryLength() {
+        var acc = NoteTopic(start: 0, title: "组网目标与自我介绍", summary: "对方说明组网目标与自我介绍要求，华林和秦真先后按格式介绍自己。", points: ["p1"])
+        for i in 1...30 {
+            let other = NoteTopic(start: Double(i * 120), title: "与会嘉宾第\(i)轮行业经验与AI转型讨论",
+                                  summary: "第\(i)位嘉宾围绕团队管理、客户需求与AI工作流分享了具体实践经验。", points: ["p\(i + 1)"])
+            acc = NotesEngine.joined(acc, other)
+        }
+        #expect(acc.title.count <= NotesEngine.topicTitleLimit + 1)
+        #expect(!acc.title.hasSuffix("……"))
+        #expect(acc.summary.count <= NotesEngine.topicSummaryLimit + 1)
+        #expect(acc.points.count <= 4)
+    }
+
+    @Test func carryTimesPreservesConclusionTodoAndFishboneSupport() {
+        var old = MeetingNotes()
+        old.conclusions = [NoteItem(text: "自动化剪辑宣传不可信", owner: nil, support: 2, t: 7041)]
+        old.todos = [NoteItem(text: "发商业文明书单", owner: "对方", support: 1, t: 5797)]
+        old.topics = [NoteTopic(start: 7195, title: "人才培养", summary: "s", points: [],
+                                fishbone: Fishbone(question: "如何投资于人",
+                                                   branches: [FishboneBranch(label: "经费", detail: "科研与临床", t: 7214, support: 2)]))]
+        var next = MeetingNotes()
+        next.conclusions = [NoteItem(text: "自动化剪辑宣传不可信", owner: nil, support: 0, t: nil)]
+        next.todos = [NoteItem(text: "发商业文明书单", owner: "对方", support: 0, t: nil)]
+        next.topics = [NoteTopic(start: 7195, title: "人才培养", summary: "s", points: [],
+                                 fishbone: Fishbone(question: "如何投资于人",
+                                                    branches: [FishboneBranch(label: "经费", detail: "科研与临床", t: nil, support: 0)]))]
+        NotesEngine.carryTimes(from: old, into: &next)
+        #expect(next.conclusions[0].t == 7041 && next.conclusions[0].support == 2)
+        #expect(next.todos[0].t == 5797 && next.todos[0].support == 1)
+        #expect(next.topics[0].fishbone?.branches[0].t == 7214)
+        #expect(next.topics[0].fishbone?.branches[0].support == 2)
+    }
+
+    @Test func fishboneCapsBranchesAndHandlesEmptyQuestionInExports() {
+        let raw = """
+        {"summary":"s","topics":[
+          {"title":"A","points":["p"],"fishbone":{"question":"","branches":[{"label":"b1","detail":"d1"},{"label":"b2","detail":"d2"}]}},
+          {"title":"B","points":["p"],"fishbone":{"question":"为何忙不过来","branches":[
+            {"label":"1","detail":"d","evidence":["L1"]},{"label":"2","detail":"d","evidence":["L1"]},
+            {"label":"3","detail":"d","evidence":["L1"]},{"label":"4","detail":"d","evidence":["L1"]},
+            {"label":"5","detail":"d","evidence":["L1"]},{"label":"6","detail":"d","evidence":["L1"]}]}}]}
+        """
+        let parsed = NotesEngine.parse(raw, times: [10, 20], startedAt: 0)!
+        #expect(parsed.topics[0].fishbone == nil)
+        #expect(parsed.topics[1].fishbone?.branches.count == 5)
+        var legacy = MeetingNotes()
+        legacy.summary = "总结"
+        legacy.topics = [NoteTopic(start: 60, title: "旧记录", summary: "", points: [],
+                                   fishbone: Fishbone(question: "", branches: [FishboneBranch(label: "原因", detail: "不反馈", t: 60, support: 1)]))]
+        let md = TranscriptExport.notesMarkdown(legacy)
+        #expect(!md.contains("****"))
+        #expect(md.contains("**\(L("为什么"))**"))
+    }
 }

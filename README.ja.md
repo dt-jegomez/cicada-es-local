@@ -200,7 +200,7 @@ open build/Cicada.app
 scripts/package.sh          # 打包正式版 DMG、zip 和 SHA-256 校验值
 ```
 
-コードの設計は [AGENTS.md](AGENTS.md) を参照してください。公式サイトのソースは `site/` にあり（`scripts/site.py` で生成）、更新履歴は [CHANGELOG.md](CHANGELOG.md) または[公式サイトの更新履歴](https://cicada.indaloop.app/changelog/)にあります。
+コードの設計は [AGENTS.md](AGENTS.md) を参照してください。PR は **Issue 先行 / 招待制** です（まず Issue を立ててください。事前の合意がない PR は自動で閉じられます。詳細は [CONTRIBUTING.md](CONTRIBUTING.md)）。公式サイトのソースは `site/` にあり（`scripts/site.py` で生成）、更新履歴は [CHANGELOG.md](CHANGELOG.md) または[公式サイトの更新履歴](https://cicada.indaloop.app/changelog/)にあります。
 
 ## ライセンス
 

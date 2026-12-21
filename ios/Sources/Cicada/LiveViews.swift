@@ -244,8 +244,10 @@ struct SayingNow: View {
                         Spacer()
                         Text("点开看字幕").font(.caption).foregroundStyle(Ink.secondary)
                     }
-                    Text(verbatim: live ? room.draft : last?.src ?? "").font(.footnote).foregroundStyle(Ink.secondary).lineLimit(1)
-                    let dst = live ? room.draftTranslation : last?.dst ?? ""
+                    let src = live ? room.draft : last?.src ?? ""
+                    Text(verbatim: src).font(.footnote).foregroundStyle(Ink.secondary).lineLimit(1)
+                    let rawDst = live ? room.draftTranslation : last?.dst ?? ""
+                    let dst = rawDst == src ? "" : rawDst
                     if !dst.isEmpty { Text(verbatim: dst).font(.callout).foregroundStyle(Ink.ink).lineLimit(2) }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
@@ -315,12 +317,14 @@ struct LiveLines: View {
                     }
                     ForEach(room.lines) { l in
                         let rec = session?.lines.first { $0.id == l.id }
+                        let distinctDst = l.dst.flatMap { $0 != l.src && $0 != rec?.shown ? $0 : nil }
                         card(who: numbers[l.id].map { SpeakerLabels.label($0, names) }, time: l.t,
-                             src: rec.map(FixedText.attributed) ?? AttributedString(l.src), dst: l.dst, live: false)
+                             src: rec.map(FixedText.attributed) ?? AttributedString(l.src), dst: distinctDst, live: false)
                             .id(l.id)
                     }
                     if !room.draft.isEmpty {
-                        card(who: nil, time: nil, src: AttributedString(room.draft), dst: room.draftTranslation.isEmpty ? nil : room.draftTranslation, live: true)
+                        let draftDst = room.draftTranslation.isEmpty || room.draftTranslation == room.draft ? nil : room.draftTranslation
+                        card(who: nil, time: nil, src: AttributedString(room.draft), dst: draftDst, live: true)
                             .id("draft")
                     }
                     Color.clear.frame(height: 40).id("end")

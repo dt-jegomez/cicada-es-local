@@ -265,6 +265,13 @@ class RecordActivity : Activity() {
         if (i >= 0) list.post { list.setSelectionFromTop(i + list.headerViewsCount, ui.dp(160)) }
     }
 
+    private fun jumpToTime(s: Session, t: Double, playable: Boolean) {
+        if (tab != 1) { tab = 1; render() }
+        val line = s.lines.firstOrNull { it.t >= t - 1 } ?: s.lines.lastOrNull()
+        if (line != null) show(line.id)
+        if (playable) playFrom(t)
+    }
+
     // MARK: The search it was opened from (the Mac's 本场 n / N)
 
     private fun currentMatch(): String? = found.getOrNull(matchIndex.coerceIn(0, maxOf(0, found.size - 1)))
@@ -340,6 +347,7 @@ class RecordActivity : Activity() {
         toast?.refresh()
         val generating = app.notes.generating == id
         val live = app.listen.listening && app.listen.sessionId == id
+        val settling = !live && (generating || app.notes.settling(id))
         val file = !live && audio().isFile
         if (!file) releasePlayer() else if (player == null && !broken) broken = ensurePlayer() == null
         val playable = file && !broken
@@ -350,7 +358,7 @@ class RecordActivity : Activity() {
             if (found.isNotEmpty()) { tab = 1; matchIndex = 0; list.post { goToMatch() } }
             Log.d("record search: ${found.size} matches, at ${currentMatch() ?: "-"}")
         }
-        val key = listOf(found.size,SessionStore.displayTitle(s), s.lines.size, s.notes?.updatedAt, generating, app.notes.status, tab, s.lines.lastOrNull()?.dst,
+        val key = listOf(found.size, SessionStore.displayTitle(s), s.lines.size, s.notes?.updatedAt, s.notes?.final, settling, app.notes.status, tab, s.lines.lastOrNull()?.dst,
                          s.voiceNames, app.settings.speakerVoices, live, s.hasAudio, playable, app.settings.recordAudio, app.store.lines(id).sumOf { it.fixes?.hashCode() ?: 0 }, app.fixes.pending(id).size, app.folderExport.stateKey(), app.folderExport.file(id), app.folderExport.isPending(id)).joinToString("|")
         if (key == shown) return
         shown = key
@@ -382,9 +390,18 @@ class RecordActivity : Activity() {
         if (tab == 0) {
             val n = s.notes
             when {
-                n != null && !n.isEmpty ->
-                    bottom.addView(NotesViews.notesBody(ui, n, NotesEngine.State.Idle, false).apply { (getChildAt(0) as? LinearLayout)?.visibility = View.GONE }, ui.lp(top = 6))
-                generating -> bottom.addView(ui.text(L("正在整理纪要…"), 15f, Palette.secondary), ui.lp(top = 24))
+                n != null && !n.isEmpty -> {
+                    if (settling) bottom.addView(NotesViews.statusLine(ui, NotesViews.Tone.Waiting, L("正在整理完整版纪要…")), ui.lp(top = 12))
+                    else if (!live && !n.final) bottom.addView(
+                        NotesViews.statusLine(ui, NotesViews.Tone.Info, L("速记版纪要 · 完整版还没生成"),
+                            if (app.ling.hasKey) L("整理完整版") to { app.notes.generate(id) }
+                            else L("去填 key") to { startActivity(Intent(this, AiServiceActivity::class.java)) }),
+                        ui.lp(top = 12))
+                    val named = SpeakerLabels.named(n, SpeakerLabels.names(s))
+                    bottom.addView(NotesViews.notesBody(ui, named, NotesEngine.State.Idle, false, onJump = { t -> jumpToTime(s, t, playable) })
+                        .apply { (getChildAt(0) as? LinearLayout)?.visibility = View.GONE }, ui.lp(top = 6))
+                }
+                settling -> bottom.addView(ui.text(L("正在整理完整版纪要…"), 15f, Palette.secondary), ui.lp(top = 24))
                 else -> {
                     if (app.notes.status == NotesEngine.State.Failed) bottom.addView(ui.text(L("纪要没生成出来，稍后再试"), 15f, Palette.link), ui.lp(top = 24))
                     if (!live) bottom.addView(ui.button(L("生成纪要"), "primary") { app.notes.generate(id) }, ui.lp(top = 20))
@@ -492,7 +509,7 @@ class RecordActivity : Activity() {
                 visibility = if (who) View.VISIBLE else View.GONE
                 setTextColor(if (l.speaker == "me") Palette.ink else NotesViews.voiceColor(numbers[l.id]).second.takeIf { numbers[l.id] != null } ?: Palette.secondary)
             }
-            val translated = !l.dst.isNullOrEmpty() && l.dst != l.shown
+            val translated = !l.dst.isNullOrEmpty() && l.dst != l.shown && l.dst != l.src
             val current = l.id == currentMatch()
             (texts.getChildAt(1) as TextView).apply { text = marked(FixViews.text(ui, l), current); visibility = if (translated) View.VISIBLE else View.GONE }
             (texts.getChildAt(2) as TextView).text = marked(if (translated) l.dst!! else FixViews.text(ui, l), current)
@@ -724,6 +741,10 @@ class RecordActivity : Activity() {
             act(R.drawable.i_captions, L("导出字幕 SRT…"), L("配回原视频用")) { export(s, "srt") },
             ui.switchRow(L("只导出原文"), null, cicada.settings.exportOriginalOnly) { cicada.settings.exportOriginalOnly = it; cicada.saveSettings() })
         box.addView(View(this).apply { setBackgroundColor(Palette.divider) }, LinearLayout.LayoutParams(-1, 1).apply { setMargins(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8)) })
+        val live = cicada.listen.listening && cicada.listen.sessionId == s.id
+        if (s.lines.isNotEmpty() && !live && !cicada.notes.settling(s.id) && cicada.ling.hasKey) {
+            box.addView(act(R.drawable.i_restore, if (s.notes?.isEmpty != false) L("生成纪要") else L("重新整理纪要")) { cicada.notes.generate(s.id) })
+        }
         box.addView(act(R.drawable.i_edit, L("重命名")) { rename(s) })
         if ((s.renamed ?: !s.title.startsWith("会议 ")) && s.notes?.title != null) box.addView(act(R.drawable.i_restore, L("恢复自动标题")) { cicada.store.rename(s.id, "") })
         if (cicada.store.liveId != s.id) box.addView(act(R.drawable.i_trash, L("删除"), red = true) { delete(s) })

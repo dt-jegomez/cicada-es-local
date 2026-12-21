@@ -44,6 +44,7 @@ final class RoomListen: ObservableObject {
 
     var onLine: ((Line) -> Void)?
     var onHeard: ((_ session: String, _ lineID: String) -> Void)?
+    var onRefined: ((_ session: String, _ lineID: String) -> Void)?
     var onEnded: ((_ session: String) -> Void)?
     static var silent = false
     private var silentClock = 0.0
@@ -738,15 +739,19 @@ final class RoomListen: ObservableObject {
         refining[line] = nil
         let parts = segs.map { $0.settled! }
         let whole = parts.dropFirst().reduce(parts[0]) { HeardText.join($0, $1) }
-        guard let rec = store.session(session)?.lines.first(where: { $0.id == line }), whole != rec.src else { return }
-        store.setSource(in: session, lineID: line, whole)
-        if let i = lines.firstIndex(where: { $0.id == line }) { lines[i].src = whole }
-        if last?.id == line { last?.src = whole }
-        onHeard?(session, line)
-        contentLog("REFINE \(line): \(rec.src) => \(whole)")
-        debugLog("room: refined \(line)")
+        guard let rec = store.session(session)?.lines.first(where: { $0.id == line }),
+              whole != rec.src || rec.dst == nil else { return }
+        if whole != rec.src {
+            store.setSource(in: session, lineID: line, whole)
+            if let i = lines.firstIndex(where: { $0.id == line }) { lines[i].src = whole }
+            if last?.id == line { last?.src = whole }
+            onRefined?(session, line)
+            contentLog("REFINE \(line): \(rec.src) => \(whole)")
+            debugLog("room: refined \(line)")
+        }
+        let target = rec.dstLang.isEmpty ? self.target : rec.dstLang
         Task { [weak self] in
-            guard let self, let out = await self.translator.translate(whole, source: rec.srcLang, target: rec.dstLang, kind: .sentence) else { return }
+            guard let self, let out = await self.translator.translate(whole, source: rec.srcLang, target: target, kind: .sentence) else { return }
             guard self.store.session(session)?.lines.first(where: { $0.id == line })?.src == whole else { return }
             self.store.setTranslation(in: session, lineID: line, out)
             if let i = self.lines.firstIndex(where: { $0.id == line }) { self.lines[i].dst = out }
@@ -786,7 +791,8 @@ final class RoomListen: ObservableObject {
                 translate(id, text, retry: retry + 1)
                 return
             }
-            guard let i = lines.firstIndex(where: { $0.id == id }), lines[i].src == text else { return }
+            guard let i = lines.firstIndex(where: { $0.id == id }),
+                  lines[i].src == text || lines[i].dst == nil else { return }
             lines[i].dst = out
             store.setTranslation(lineID: id, out)
             contentLog("TRANSLATE [\(source)→\(target)] \(text) => \(out)")

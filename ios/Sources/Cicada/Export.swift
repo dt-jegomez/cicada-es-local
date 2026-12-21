@@ -47,7 +47,7 @@ enum Docx {
             add(L("纪要"), 15, bold: true, after: 6)
             add(n.summary, 11, after: 10)
             for t in n.topics {
-                add("\(TranscriptExport.clock(t.start))  \(t.title)", 12, bold: true, after: 3)
+                add("\(TranscriptExport.clock(t.start))  \(NotesEngine.shortenedTitle(t.title))", 12, bold: true, after: 3)
                 if !t.summary.isEmpty { add(t.summary, 11, grey: true, after: 3) }
                 for pt in t.points { add("• \(pt)", 11, after: 2) }
                 if let f = t.fishbone {
@@ -71,7 +71,7 @@ enum Docx {
             let who = TranscriptExport.saysWho(s, numbers) ? " \(TranscriptExport.speakerName(l, numbers, names))" : ""
             add("[\(TranscriptExport.clock(l.t))]" + who, 9, bold: true, grey: true, after: 2)
             add(l.shown, 11, after: 2)
-            if !originalOnly, let d = l.dst, d != l.shown { add(d, 11, grey: true, after: 10) }
+            if !originalOnly, let d = l.dst, d != l.shown, d != l.src { add(d, 11, grey: true, after: 10) }
         }
         return zip([
             ("[Content_Types].xml", contentTypes),

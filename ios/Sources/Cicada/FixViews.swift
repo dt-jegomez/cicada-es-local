@@ -14,7 +14,9 @@ enum FixedText {
         return a
     }
 
-    static func applied(_ l: TranscriptLine) -> [LineFix] { (l.fixes ?? []).filter(\.applied) }
+    static func applied(_ l: TranscriptLine) -> [LineFix] {
+        (l.fixes ?? []).filter { $0.applied && !Correction.apply([$0], to: l.src).marks.isEmpty }
+    }
 }
 
 struct LineEdit: Identifiable, Equatable {
@@ -92,7 +94,7 @@ struct FixReviewBanner: View {
 
     var body: some View {
         let waiting = fixes.pending(in: session.id)
-        let fixedCount = session.lines.reduce(0) { $0 + FixedText.applied($1).count }
+        let fixedCount = session.lines.reduce(0) { $0 + Correction.apply($1.fixes ?? [], to: $1.src).marks.count }
         if let first = waiting.first {
             let c = Correction.core(first.fix.from, first.fix.to)
             VStack(alignment: .leading, spacing: 8) {

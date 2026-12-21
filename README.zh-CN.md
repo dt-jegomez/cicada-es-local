@@ -200,7 +200,7 @@ open build/Cicada.app
 scripts/package.sh          # 打包正式版 DMG、zip 和 SHA-256 校验值
 ```
 
-代码架构见 [AGENTS.md](AGENTS.md)，官网源码在 `site/`（由 `scripts/site.py` 生成），更新记录见 [CHANGELOG.md](CHANGELOG.md) 或[官网更新日志](https://cicada.indaloop.app/changelog/)。
+代码架构见 [AGENTS.md](AGENTS.md)。PR 采用 **Issue 先行 / 受邀提交** 机制（请先提 Issue，未经确认的功能或外部 PR 会自动关闭，详见 [CONTRIBUTING.md](CONTRIBUTING.md)）。官网源码在 `site/`（由 `scripts/site.py` 生成），更新记录见 [CHANGELOG.md](CHANGELOG.md) 或[官网更新日志](https://cicada.indaloop.app/changelog/)。
 
 ## 开源协议
 

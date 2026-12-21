@@ -228,10 +228,10 @@ public sealed class SessionStore
         var b = new StringBuilder();
         b.AppendLine($"# {DisplayTitle(s)}").AppendLine();
         b.AppendLine(s.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)).AppendLine();
-        if (s.Notes is { IsEmpty: false } n) b.AppendLine($"## {Strings.L("纪要")}").AppendLine().Append(NotesBody(n));
+        var names = SpeakerLabels.Names(s);
+        if (s.Notes is { IsEmpty: false } n) b.AppendLine($"## {Strings.L("纪要")}").AppendLine().Append(NotesBody(SpeakerLabels.Named(n, names)));
         b.AppendLine($"## {Strings.L("文字记录")}").AppendLine();
         var numbers = SpeakerLabels.Voices ? SpeakerLabels.Numbers(s.Lines) : [];
-        var names = SpeakerLabels.Names(s);
         foreach (var l in s.Lines.OrderBy(x => x.T))
         {
             var who = l.Speaker == "me" ? Strings.L("你 · 同传") : numbers.TryGetValue(l.Id, out var num) ? names.GetValueOrDefault(num) ?? Strings.LF("说话人 %lld", num) : null;
@@ -243,7 +243,7 @@ public sealed class SessionStore
     }
 
     public static string NotesMarkdown(Session s) =>
-        s.Notes is { IsEmpty: false } n ? $"# {DisplayTitle(s)}\n\n" + NotesBody(n) : "";
+        s.Notes is { IsEmpty: false } n ? $"# {DisplayTitle(s)}\n\n" + NotesBody(SpeakerLabels.Named(n, SpeakerLabels.Names(s))) : "";
 
     static string NotesBody(MeetingNotes n)
     {
@@ -251,9 +251,15 @@ public sealed class SessionStore
         b.AppendLine(n.Summary).AppendLine();
         foreach (var t in n.Topics)
         {
-            b.AppendLine($"### {Languages.Clock(t.Start)} {t.Title}").AppendLine();
+            b.AppendLine($"### {Languages.Clock(t.Start)} {NotesEngine.ShortenedTitle(t.Title)}").AppendLine();
             if (t.Summary.Length > 0) b.AppendLine(t.Summary).AppendLine();
             foreach (var p in t.Points) b.AppendLine($"- {p}");
+            if (t.Fishbone is { } f)
+            {
+                var q = f.Question.Length == 0 ? Strings.L("为什么") : f.Question;
+                b.AppendLine().AppendLine($"**{q}**").AppendLine();
+                foreach (var br in f.Branches) b.AppendLine($"- {br.Label}：{br.Detail}");
+            }
             b.AppendLine();
         }
         if (n.Conclusions.Count > 0)

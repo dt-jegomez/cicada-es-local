@@ -237,6 +237,7 @@ sealed class MainWindow : Window
             ToolTip = Records.Meta(s, app),
         };
         b.Template = RowTemplate();
+        b.ContextMenu = RecordMenu(s, live);
         b.Click += (_, _) =>
         {
             selected = s.Id; tab = "notes";
@@ -439,7 +440,7 @@ sealed class MainWindow : Window
     }
 
     string? PageKey() => selected is not null && app.Store.Get(selected) is { } cur
-        ? $"{selected}|{tab}|{SessionStore.DisplayTitle(cur)}|{cur.Lines.Count}|{cur.Notes?.Covered}|{cur.Notes?.Final}|{app.Listen.Listening}|{app.Notes.GeneratingId == selected}|{cur.HasAudio}|{Recording.Playable(cur)}|{app.Settings.RecordAudio}|{FixKey(cur)}|{cur.Lines.Sum(l => l.Dst?.Length ?? 0)}|{FolderExportUi.Key(app, selected)}|{search.Text.Trim()}|{matchIndex}"
+        ? $"{selected}|{tab}|{SessionStore.DisplayTitle(cur)}|{cur.Lines.Count}|{cur.Notes?.Covered}|{cur.Notes?.Final}|{app.Listen.Listening}|{app.Notes.GeneratingId == selected}|{app.Notes.Settling(selected)}|{app.Ling.HasKey}|{cur.HasAudio}|{Recording.Playable(cur)}|{app.Settings.RecordAudio}|{FixKey(cur)}|{cur.Lines.Sum(l => l.Dst?.Length ?? 0)}|{FolderExportUi.Key(app, selected)}|{search.Text.Trim()}|{matchIndex}"
         : null;
 
     void ShowDetail()
@@ -597,14 +598,38 @@ sealed class MainWindow : Window
         Button? more = null;
         more = Ui.Button("···", () =>
         {
-            var menu = new ContextMenu { PlacementTarget = more, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, FontFamily = Palette.Font };
-            var r = new MenuItem { Header = L("重命名") }; r.Click += (_, _) => Rename(s); menu.Items.Add(r);
-            var d = new MenuItem { Header = L("删除"), IsEnabled = !live, Foreground = Palette.Danger }; d.Click += (_, _) => Delete(s); menu.Items.Add(d);
+            var menu = RecordMenu(s, live);
+            menu.PlacementTarget = more;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen = true;
         }, Ui.Kind.Standard, height: 32);
         more.MinWidth = 0; more.Width = 36; more.Padding = new Thickness(0);
         tools.Children.Add(Spaced(more, 8));
         return tools;
+    }
+
+    ContextMenu RecordMenu(Session s, bool live)
+    {
+        var menu = new ContextMenu { FontFamily = Palette.Font };
+        var r = new MenuItem { Header = L("重命名") }; r.Click += (_, _) => Rename(s); menu.Items.Add(r);
+        if (s.Lines.Count > 0 && !live && app.Ling.HasKey)
+        {
+            var g = new MenuItem
+            {
+                Header = s.Notes is { IsEmpty: false } ? L("重新整理纪要") : L("生成纪要"),
+                IsEnabled = app.Notes.GeneratingId != s.Id,
+            };
+            g.Click += (_, _) => _ = app.Notes.Generate(s.Id);
+            menu.Items.Add(g);
+        }
+        if (Paths.Dev || app.Settings.Diagnostics)
+        {
+            var id = new MenuItem { Header = L("复制记录 ID") };
+            id.Click += (_, _) => { try { Clipboard.SetText(s.Id); } catch (Exception e) { Log.Debug($"copy: failed {e.GetType().Name}"); } };
+            menu.Items.Add(id);
+        }
+        var d = new MenuItem { Header = L("删除"), IsEnabled = !live, Foreground = Palette.Danger }; d.Click += (_, _) => Delete(s); menu.Items.Add(d);
+        return menu;
     }
 
     static Button Small(Button b) { b.MinWidth = 0; b.Padding = new Thickness(12, 0, 12, 0); return b; }
@@ -615,9 +640,25 @@ sealed class MainWindow : Window
 
     FrameworkElement Notes(Session s, bool live)
     {
-        if (s.Notes is not { IsEmpty: false } n)
+        if (s.Notes is not { IsEmpty: false } rawNotes)
             return Empty(app.Notes.GeneratingId == s.Id ? L("正在整理纪要…") : live ? L("纪要会在会议进行中自动生成") : L("这场会议还没有纪要"), "");
+        var n = SpeakerLabels.Named(rawNotes, SpeakerLabels.Names(s));
         var article = new StackPanel();
+        var generating = app.Notes.GeneratingId == s.Id || app.Notes.Settling(s.Id);
+        if (!live && generating)
+        {
+            var bar = Ui.StatusLine(Ui.Tone.Waiting, L("正在整理完整版纪要…"));
+            bar.Margin = new Thickness(0, 0, 0, 20);
+            article.Children.Add(bar);
+        }
+        else if (!live && !n.Final)
+        {
+            var bar = Ui.StatusLine(Ui.Tone.Info, L("速记版纪要 · 完整版还没生成"),
+                app.Ling.HasKey ? (L("整理完整版"), () => _ = app.Notes.Generate(s.Id))
+                                : (L("去填 key"), app.ShowAISettings));
+            bar.Margin = new Thickness(0, 0, 0, 20);
+            article.Children.Add(bar);
+        }
         void Jump(double t) { tab = "transcript"; jumpTo = t; ShowDetail(); }
 
         var items = n.Conclusions.Select(c => (c, todo: false)).Concat(n.Todos.Select(t => (c: t, todo: true))).ToList();
@@ -670,7 +711,9 @@ sealed class MainWindow : Window
                 var at = Ui.LinkText(Languages.Clock(start), () => Jump(start), 13);
                 at.VerticalAlignment = VerticalAlignment.Top; at.Margin = new Thickness(16, 2, 0, 0);
                 var text = new StackPanel();
-                var head = Ui.Row(8, Ui.Text(t.Title, 17, Palette.Ink, FontWeights.Bold));
+                var topicTitle = Ui.Text(NotesEngine.ShortenedTitle(t.Title), 17, Palette.Ink, FontWeights.Bold);
+                if (t.Title.Length > NotesEngine.TopicTitleLimit) topicTitle.ToolTip = t.Title;
+                var head = Ui.Row(8, topicTitle);
                 if (live && i == n.Topics.Count - 1) head.Children.Add(Spaced(Ui.Badge(L("正在讲")), 8));
                 text.Children.Add(head);
                 if (t.Summary.Length > 0) text.Children.Add(Gap(Ui.Text(t.Summary, 14, Palette.Body), 8));

@@ -200,7 +200,7 @@ open build/Cicada.app
 scripts/package.sh          # 정식 버전 DMG, zip 및 SHA-256 체크섬 패키징
 ```
 
-코드 아키텍처는 [AGENTS.md](AGENTS.md)에 있으며, 웹사이트 소스는 `site/`(`scripts/site.py`로 생성)에 있고, 업데이트 내역은 [CHANGELOG.md](CHANGELOG.md) 또는 [웹사이트 변경 로그](https://cicada.indaloop.app/ko/changelog/)에서 볼 수 있습니다.
+코드 아키텍처는 [AGENTS.md](AGENTS.md)에 있습니다. PR은 **Issue 우선 / 초대전용**으로 운영됩니다(먼저 Issue를 열어 주세요. 사전 합의 없는 외부 PR은 자동으로 닫히며 자세한 내용은 [CONTRIBUTING.md](CONTRIBUTING.md) 참고). 웹사이트 소스는 `site/`(`scripts/site.py`로 생성)에 있고, 업데이트 내역은 [CHANGELOG.md](CHANGELOG.md) 또는 [웹사이트 변경 로그](https://cicada.indaloop.app/ko/changelog/)에서 볼 수 있습니다.
 
 ## 라이선스
 

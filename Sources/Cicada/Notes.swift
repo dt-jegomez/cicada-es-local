@@ -127,7 +127,8 @@ final class NotesEngine: ObservableObject {
     static let interval: TimeInterval = 45
     static let maxTopics = 8
     static let liveMaxTopics = 12
-    static let topicSummaryLimit = 160
+    nonisolated static let topicTitleLimit = 48
+    nonisolated static let topicSummaryLimit = 160
     static let editableTopics = 2
     static let liveBatch = 60
 
@@ -382,11 +383,21 @@ final class NotesEngine: ObservableObject {
         let own = returned.filter { !fixed.contains($0.title) }
         var tail = kept.isEmpty ? own : Array(own.suffix(old.count - kept.count + 1))
         guard !tail.isEmpty else { return old }
-        for i in tail.indices { tail[i].summary = shortened(tail[i].summary) }
+        var floor = kept.last?.start ?? 0
+        for i in tail.indices {
+            tail[i].title = shortenedTitle(tail[i].title)
+            tail[i].summary = shortened(tail[i].summary)
+            if tail[i].start < floor { tail[i].start = floor }
+            if let times = tail[i].pointTimes {
+                let valid = times.map { t -> Double? in guard let t, t >= floor else { return nil }; return t }
+                tail[i].pointTimes = valid.contains { $0 != nil } ? valid : nil
+            }
+            floor = tail[i].start
+        }
         tail = capped(tail, to: liveMaxTopics - min(kept.count, 1))
         while kept.count + tail.count > liveMaxTopics, kept.count >= 2 {
             let ends = kept.dropFirst().map(\.start) + [tail[0].start]
-            let i = (0..<kept.count - 1).min { ends[$0 + 1] - kept[$0].start < ends[$1 + 1] - kept[$1].start }!
+            let i = (0..<kept.count - 1).min { max(0, ends[$0 + 1] - kept[$0].start) < max(0, ends[$1 + 1] - kept[$1].start) }!
             kept[i] = joined(kept[i], kept[i + 1])
             kept.remove(at: i + 1)
         }
@@ -397,10 +408,51 @@ final class NotesEngine: ObservableObject {
         let fromA = min(a.points.count, max(2, 4 - b.points.count))
         let fromB = min(b.points.count, 4 - fromA)
         let times = (0..<fromA).map(a.pointTime) + (0..<fromB).map(b.pointTime)
-        let gap = a.summary.last.map { "。！？；".contains($0) } ?? true ? "" : " "
-        return NoteTopic(start: a.start, title: "\(a.title) / \(b.title)", summary: a.summary + gap + b.summary,
+        return NoteTopic(start: a.start, title: shortenedTitle("\(a.title) / \(b.title)"),
+                         summary: joinedSummary(a.summary, b.summary),
                          points: Array(a.points.prefix(fromA) + b.points.prefix(fromB)), fishbone: a.fishbone ?? b.fishbone,
                          pointTimes: times.contains { $0 != nil } ? times : nil)
+    }
+
+    nonisolated static func shortenedTitle(_ title: String) -> String {
+        let limit = topicTitleLimit
+        let parts = title.components(separatedBy: " / ")
+            .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "…")) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return title }
+        if parts.count == 1 {
+            let one = parts[0]
+            return one.count <= limit ? one : String(one.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…"
+        }
+        var kept: [String] = []
+        var length = 0
+        for p in parts {
+            let next = kept.isEmpty ? p.count : length + 3 + p.count
+            if !kept.isEmpty && next > limit { break }
+            kept.append(p)
+            length = next
+        }
+        let joined = kept.joined(separator: " / ")
+        if kept.count < parts.count {
+            let base = joined.count > limit ? String(joined.prefix(limit)).trimmingCharacters(in: .whitespaces) : joined
+            return base + "…"
+        }
+        return joined
+    }
+
+    static func joinedSummary(_ a: String, _ b: String) -> String {
+        let limit = topicSummaryLimit
+        if a.isEmpty { return shortened(b) }
+        if b.isEmpty { return shortened(a) }
+        let gap = a.last.map { "。！？；".contains($0) } ?? true ? "" : " "
+        let combined = a + gap + b
+        guard combined.count > limit else { return combined }
+        let head = combined.prefix(limit)
+        if let end = head.lastIndex(where: { "。！？；.!?;".contains($0) }),
+           head.distance(from: head.startIndex, to: end) >= 10 {
+            return String(head[...end])
+        }
+        return shortened(combined)
     }
 
     static func heardAsSaid(_ terms: [NoteTerm], lines: [TranscriptLine]) -> [NoteTerm] {
@@ -411,7 +463,7 @@ final class NotesEngine: ObservableObject {
         }
     }
 
-    static func shortened(_ summary: String) -> String {
+    nonisolated static func shortened(_ summary: String) -> String {
         guard summary.count > topicSummaryLimit else { return summary }
         let head = summary.prefix(topicSummaryLimit)
         if let end = head.dropFirst(10).firstIndex(where: { "。！？；.!?;".contains($0) }) { return String(head[...end]) }
@@ -435,14 +487,45 @@ final class NotesEngine: ObservableObject {
         var known: [String: Double] = [:]
         for t in old.topics { for (i, p) in t.points.enumerated() { if let x = t.pointTime(i) { known[p] = x } } }
         for (ti, t) in new.topics.enumerated() {
-            let times = t.points.enumerated().map { i, p in [t.pointTime(i), known[p]].compactMap { $0 }.min() }
+            let floor = ti > 0 ? new.topics[ti - 1].start : 0
+            if new.topics[ti].start < floor { new.topics[ti].start = floor }
+            let times = t.points.enumerated().map { i, p -> Double? in
+                let raw = [t.pointTime(i), known[p]].compactMap { $0 }.filter { $0 >= floor }.min()
+                return raw
+            }
             new.topics[ti].pointTimes = times.contains { $0 != nil } ? times : nil
-            if let first = times.compactMap({ $0 }).min(), first < t.start { new.topics[ti].start = first }
+            if let first = times.compactMap({ $0 }).min(), first < new.topics[ti].start { new.topics[ti].start = max(floor, first) }
         }
-        let items = Dictionary((old.conclusions + old.todos).compactMap { i in i.t.map { (i.text, $0) } }, uniquingKeysWith: { a, _ in a })
+        let items = Dictionary((old.conclusions + old.todos).compactMap { i -> (String, (Double?, Int))? in
+            guard i.t != nil || i.support > 0 else { return nil }
+            return (i.text, (i.t, i.support))
+        }, uniquingKeysWith: { a, _ in a })
         func earliest(_ a: Double?, _ b: Double?) -> Double? { [a, b].compactMap { $0 }.min() }
-        for i in new.conclusions.indices { new.conclusions[i].t = earliest(new.conclusions[i].t, items[new.conclusions[i].text]) }
-        for i in new.todos.indices { new.todos[i].t = earliest(new.todos[i].t, items[new.todos[i].text]) }
+        for i in new.conclusions.indices {
+            if let prev = items[new.conclusions[i].text] {
+                new.conclusions[i].t = earliest(new.conclusions[i].t, prev.0)
+                if new.conclusions[i].support == 0 { new.conclusions[i].support = prev.1 }
+            }
+        }
+        for i in new.todos.indices {
+            if let prev = items[new.todos[i].text] {
+                new.todos[i].t = earliest(new.todos[i].t, prev.0)
+                if new.todos[i].support == 0 { new.todos[i].support = prev.1 }
+            }
+        }
+        let branches = Dictionary(old.topics.compactMap(\.fishbone).flatMap(\.branches).compactMap { b -> (String, (Double?, Int))? in
+            guard b.t != nil || b.support > 0 else { return nil }
+            return ("\(b.label)\u{1F}\(b.detail)", (b.t, b.support))
+        }, uniquingKeysWith: { a, _ in a })
+        for ti in new.topics.indices where new.topics[ti].fishbone != nil {
+            for bi in new.topics[ti].fishbone!.branches.indices {
+                let b = new.topics[ti].fishbone!.branches[bi]
+                if let prev = branches["\(b.label)\u{1F}\(b.detail)"] {
+                    new.topics[ti].fishbone!.branches[bi].t = earliest(b.t, prev.0)
+                    if b.support == 0 { new.topics[ti].fishbone!.branches[bi].support = prev.1 }
+                }
+            }
+        }
     }
 
     // MARK: Prompt
@@ -480,7 +563,7 @@ final class NotesEngine: ObservableObject {
         if context < from {
             p += "Already covered (context only):\n" + (context..<from).map(line).joined(separator: "\n") + "\n\n"
         }
-        p += "\(final ? "Transcript" : "New lines") (id, mm:ss, speaker 对方=the other side / 你=me / a name or 说话人N=one person on the other side, told apart by voice and possibly wrong / 未识别=someone on the other side not identified, text). Speech recognition makes mistakes, often in names: correct them from context, and write a public figure's name as the news spells it.\n"
+        p += "\(final ? "Transcript" : "New lines") (exact line id as shown in brackets\(from > 0 ? ", starting at L\(from + 1)" : ""), mm:ss, speaker 对方=the other side / 你=me / a name or 说话人N=one person on the other side, told apart by voice and possibly wrong when several people share a mic / 未识别=someone on the other side not identified, text). Speech recognition makes mistakes, often in names: correct them from context, and write a public figure's name as the news spells it. Distinguish greetings (\"大家好，X老师好，我是Y\" means the speaker is Y, not X), and if a new person introduces themselves under an existing 说话人N, attribute their remarks to their own name.\n"
         p += (from..<lines.count).map(line).joined(separator: "\n")
         if final, from < lines.count, let last = lines.last?.t {
             let first = lines[from].t
@@ -511,9 +594,9 @@ final class NotesEngine: ObservableObject {
         - Topics in time order, \(frozen > 0 ? "returning only the topics in the current notes and at most one new one after them" : "at most \(maxTopics) in total"). A topic is a stretch of the meeting, usually 3-10 minutes, not a single remark: start a new one only when the subject clearly changes and the current topic started at least 2 minutes before the newest line\(final ? "" : "; add at most one new topic per update"). Otherwise add to the current one, and merge small neighbouring topics. Keep earlier topics as they are unless new lines correct them. The last topic is the one being discussed now.
         - A topic's summary is one sentence on the whole topic, at most 40 Chinese characters or 25 words: as the topic grows, rewrite it; never append to it or narrate what came next ("最新", "又", "补充", "then", "later").
         - At most 4 points per topic, each one short phrase. Merge rather than repeat.
-        - At most 5 conclusions and only real to-dos (often none).
-        - Add a fishbone only to a topic that discusses causes, reasons or factors (3-5 branches); otherwise null.
-        - Every topic, point, branch, conclusion and to-do needs evidence: the ids of the lines that say it. Never state anything the transcript does not say.
+        - At most 5 conclusions across the whole meeting (keep important earlier takeaways rather than replacing them with minor remarks from the last lines) and only real to-dos (often none).
+        - Add a fishbone (with a clear non-empty question and 3-5 branches) only to a topic that genuinely analyses multiple causes, reasons or factors of a problem; leave it null on introductions, narratives and most topics.
+        - Every topic, point, branch, conclusion and to-do needs evidence: the exact bracketed ids (e.g. L12) of the lines that say it. Never state anything the transcript does not say. Never write raw labels like "未识别" or "未识别者" in the notes.
         - terms: at most 10 in total, replacing less useful ones rather than adding: first names the transcript misspells (heard), then the people, places and jargon a reader would not know. Leave out what everyone knows (a famous company, index or politician) unless it was misheard. name is the correct spelling in the transcript's language (no translation in brackets); heard lists only the wrong forms the transcript used, and only of that same thing: a name said again and again in one spelling that context doesn't tie to a known one ("我们 twoty", "our platform") is a thing of its own, its own term with that spelling, not a mishearing of a similar name; note is a few words.
         - Write the meeting title and every summary, title, point, branch, conclusion and to-do in \(language), even when the transcript is in another language. Only term names keep the transcript's spelling.
         - Write about what was said, never about the transcript or recognition quality.
@@ -642,12 +725,18 @@ final class NotesEngine: ObservableObject {
             guard !title.isEmpty else { return nil }
             var fish: Fishbone?
             if let f = t["fishbone"] as? [String: Any] {
-                let branches = (f["branches"] as? [[String: Any]] ?? []).compactMap { b -> FishboneBranch? in
+                let branches = Array((f["branches"] as? [[String: Any]] ?? []).compactMap { b -> FishboneBranch? in
                     let label = str(b["label"])
-                    return label.isEmpty ? nil : FishboneBranch(label: label, detail: str(b["detail"]), t: time(b["evidence"]) ?? num(b["t"]),
-                                                                support: support(b["evidence"]))
+                    let ev = support(b["evidence"])
+                    let prev = (b["support"] as? Int) ?? (b["support"] as? NSNumber)?.intValue ?? 0
+                    let bt = time(b["evidence"]) ?? num(b["t"])
+                    return label.isEmpty ? nil : FishboneBranch(label: label, detail: str(b["detail"]), t: bt,
+                                                                support: ev > 0 ? ev : (bt != nil ? max(0, prev) : 0))
+                }.prefix(5))
+                let question = str(f["question"])
+                if branches.count >= 2, !question.isEmpty || branches.contains(where: { $0.support > 0 }) {
+                    fish = Fishbone(question: question, branches: branches)
                 }
-                if branches.count >= 2 { fish = Fishbone(question: str(f["question"]), branches: branches) }
             }
             var points: [String] = [], pointTimes: [Double?] = []
             for p in t["points"] as? [Any] ?? [] {

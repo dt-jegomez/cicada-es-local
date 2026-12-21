@@ -162,7 +162,7 @@ sealed class NotesWindow : Window
         if (Subtitles) { live.Content = SubtitleLine(); return; }
         var ek = !app.Listen.Listening ? null : app.ConfirmingEnd ? "confirm" : app.Ending is { } p ? p.Reason.ToString() : null;
         if (ek != endingKey) { endingKey = ek; ending.Content = EndingStrip(); }
-        var bk = $"{app.Listen.Problem}|{app.Listen.ProblemStatus}|{(app.Listen.Listening && app.Notes.Status is NotesEngine.State.Failed or NotesEngine.State.RateLimited or NotesEngine.State.Unreachable or NotesEngine.State.Updating ? app.Notes.Status : null)}|{app.Ling.Health.Failure?.Why}|{app.Settings.AiProvider}|{app.CanSwitchToLing}|{app.Translator.GoogleOff && app.Translator.SentencesUntranslated}|{app.Settings.ShowInCapture}|{hiddenFromCapture}";
+        var bk = $"{app.Listen.Listening}|{app.Listen.Problem}|{app.Listen.ProblemStatus}|{app.Notes.Status}|{app.Notes.ShownId}|{app.Notes.Notes.IsEmpty}|{app.Notes.Notes.Final}|{app.Notes.GeneratingId}|{app.Ling.HasKey}|{app.Ling.Health.Failure?.Why}|{app.Settings.AiProvider}|{app.CanSwitchToLing}|{app.Translator.GoogleOff && app.Translator.SentencesUntranslated}|{app.Settings.ShowInCapture}|{hiddenFromCapture}";
         if (bk != barsKey) { barsKey = bk; bars.Content = Bars(); }
         var asking = app.Listen.SessionId is { } aid && !app.Settings.ShowInCapture ? app.Fixes.Asking(aid) : null;
         var ak = asking is { } a0 ? $"{a0.Line.Id}|{a0.Fix}|{a0.Of}" : null;
@@ -313,6 +313,14 @@ sealed class NotesWindow : Window
                     Add(Ui.StatusLine(Ui.Tone.Info, L("这轮纪要没写好 · 下轮自动补上")));
                     break;
             }
+        else if (app.Notes.ShownId is { } endedId && !app.Notes.Notes.IsEmpty)
+        {
+            if (app.Notes.Status == NotesEngine.State.Updating || app.Notes.GeneratingId == endedId)
+                Add(Ui.StatusLine(Ui.Tone.Waiting, L("正在整理完整版纪要…")));
+            else if (!app.Notes.Notes.Final)
+                Add(Ui.StatusLine(Ui.Tone.Info, L("会议已结束，速记版纪要已保存"),
+                    app.Ling.HasKey ? (L("整理完整版"), () => _ = app.Notes.Generate(endedId)) : null));
+        }
         if (!app.Settings.ShowInCapture && !hiddenFromCapture)
             Add(Ui.InfoBar(Ui.Severity.Warning, null, L("Windows 没能把这个窗口从屏幕共享里藏起来，对方可能看得到。")));
         return stack;
@@ -345,7 +353,8 @@ sealed class NotesWindow : Window
             var whoRow = Ui.Row(8, Ui.Text(who, 12, NightAccent, wrap: false));
             whoRow.Children.Add(Gap(Ui.Text(listen.Listening && listen.Pending > 0 ? L("正在说") : Languages.Clock(line.T), 12, Palette.NightText, wrap: false), 8));
             stack.Children.Add(whoRow);
-            var (above, main) = SubtitleMode.Displayed(line.Shown, line.Dst, app.Settings.Subtitles);
+            var dst = line.Dst is not null && line.Dst != line.Src && line.Dst != line.Shown ? line.Dst : null;
+            var (above, main) = SubtitleMode.Displayed(line.Shown, dst, app.Settings.Subtitles);
             if (above.Length > 0) stack.Children.Add(Gap(Ui.Text(above, 13, NightBody), 6, top: true));
             stack.Children.Add(Gap(Ui.Text(main, 16, Brushes.White, FontWeights.Bold), 6, top: true));
         }
@@ -370,9 +379,9 @@ sealed class NotesWindow : Window
 
     FrameworkElement NotesBody()
     {
-        var notes = app.Notes.Notes;
+        var rawNotes = app.Notes.Notes;
         var body = new StackPanel();
-        if (notes.IsEmpty)
+        if (rawNotes.IsEmpty)
         {
             var heard = app.Listen.SessionId is { } id ? app.Store.Get(id)?.Lines.Count ?? 0 : 0;
             var status = app.Notes.Status;
@@ -391,6 +400,9 @@ sealed class NotesWindow : Window
             body.Children.Add(empty);
             return body;
         }
+        var notes = app.Notes.ShownId is { } shownId && app.Store.Get(shownId) is { } shownSession
+            ? SpeakerLabels.Named(rawNotes, SpeakerLabels.Names(shownSession))
+            : rawNotes;
         if (notes.Title is { Length: > 0 } title2) body.Children.Add(Ui.Text(title2, 18, Palette.Ink, FontWeights.Bold));
         if (notes.Summary.Length > 0) { var sum = Ui.Text(notes.Summary, 14, Palette.Body); sum.LineHeight = 24; body.Children.Add(Gap(sum, 8, top: true)); }
         for (int i = 0; i < notes.Topics.Count; i++)
@@ -398,7 +410,9 @@ sealed class NotesWindow : Window
             var topic = notes.Topics[i];
             var time = Ui.Text(Languages.Clock(topic.Start), 12, Palette.AccentText, wrap: false);
             time.Width = 40; time.Margin = new Thickness(0, 2, 0, 0); time.VerticalAlignment = VerticalAlignment.Top;
-            var head = Ui.Row(8, Ui.Text(topic.Title, 15, Palette.Ink));
+            var topicTitle = Ui.Text(NotesEngine.ShortenedTitle(topic.Title), 15, Palette.Ink);
+            if (topic.Title.Length > NotesEngine.TopicTitleLimit) topicTitle.ToolTip = topic.Title;
+            var head = Ui.Row(8, topicTitle);
             if (app.Listen.Listening && i == notes.Topics.Count - 1) head.Children.Add(Gap(Ui.Badge(L("正在讲")), 8));
             var points = new StackPanel { Children = { head } };
             foreach (var p in topic.Points) points.Children.Add(Gap(Ui.Text(p, 13, Palette.Secondary), 4, top: true));
@@ -573,7 +587,7 @@ sealed class NotesWindow : Window
         terms ??= [];
         text.Children.Add(Gap(FixViews.Mark(FixViews.LineText(l, translated ? 13 : 15, translated ? Palette.Secondary : Palette.Ink), terms, found), 3, top: true));
         if (translated) text.Children.Add(Gap(FixViews.Mark(Ui.Text(l.Dst!, 15, Palette.Ink), terms, found), 2, top: true));
-        var hasFixes = revert is not null && (l.Fixes ?? []).Any(f => f.Applied);
+        var hasFixes = revert is not null && (l.Fixes ?? []).Any(f => f.Applied && Correction.Apply([f], l.Src).Marks.Count > 0);
         if (hasFixes || edit is not null)
         {
             var words = FixViews.FixedWords(l, revert ?? (_ => { }), edit);
@@ -682,7 +696,8 @@ sealed class NotesWindow : Window
             var who = line.Speaker == "me" ? L("你 · 同传") : number is { } k ? LF("说话人 %lld", k) : null;
             var top = new TextBlock { FontFamily = Palette.Font, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Palette.NightText };
             if (who is not null) top.Inlines.Add(new System.Windows.Documents.Run(who + "  ") { Foreground = NightAccent });
-            var (above, main) = SubtitleMode.Displayed(line.Shown, line.Dst, app.Settings.Subtitles);
+            var dst = line.Dst is not null && line.Dst != line.Src && line.Dst != line.Shown ? line.Dst : null;
+            var (above, main) = SubtitleMode.Displayed(line.Shown, dst, app.Settings.Subtitles);
             if (above.Length > 0) top.Inlines.Add(new System.Windows.Documents.Run(above));
             if (top.Inlines.Count > 0) text.Children.Add(top);
             text.Children.Add(Gap(Ui.Text(main, app.Settings.SubtitleSize, Brushes.White, FontWeights.Bold), 4, top: true));

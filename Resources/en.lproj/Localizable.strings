@@ -563,8 +563,10 @@
 "%@（原文）" = "%@ (original)";
 "会议已结束，正在整理完整版纪要…" = "Meeting ended; writing the full notes…";
 "会议已结束，文字记录已保存" = "Meeting ended; transcript saved";
+"会议已结束，速记版纪要已保存" = "Meeting ended; draft notes saved";
 "会议已结束，完整版纪要已整理好 · " = "Meeting ended; full notes ready · ";
 "现在没有在记录" = "Not recording";
+"整理完整版" = "Write Full Notes";
 "改用 %@ 重新整理" = "Rewrite in %@";
 "改用%@重新整理" = "Rewrite in %@";
 "在会议记录中查看" = "View in Meetings";
@@ -1111,7 +1113,9 @@
 "准备中" = "Preparing";
 "显示原文件" = "Show Original File";
 "在 Finder 中显示" = "Show in Finder";
+"重新整理纪要" = "Rewrite Notes";
 "恢复自动标题" = "Restore Automatic Title";
+"复制记录 ID" = "Copy Record ID";
 "删除" = "Delete";
 "正在听，说话的内容会出现在这里" = "Listening; what's said will appear here";
 "转出的文字会陆续出现在这里" = "The transcript will appear here as it's made";
@@ -1142,6 +1146,8 @@
 "翻译中…" = "Translating…";
 "从这里播放" = "Play from here";
 "回到正在播放" = "Back to playing";
+"正在整理完整版纪要…" = "Writing full notes…";
+"速记版纪要 · 完整版还没生成" = "Draft notes · full notes not yet written";
 "正在整理纪要…" = "Writing notes…";
 "纪要会在会议进行中自动生成" = "Notes are written during the meeting";
 "用 %@ 整理出总结、议题、结论和人名，约半分钟。" = "Uses %@ to organize summary, topics, conclusions, and names in ~30s.";

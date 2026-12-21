@@ -321,6 +321,7 @@ def _min(a, b):
 MAX_TOPICS = 8
 LIVE_MAX_TOPICS = 12
 EDITABLE_TOPICS = 2
+TOPIC_TITLE_LIMIT = 48
 TOPIC_SUMMARY_LIMIT = 160
 
 
@@ -337,6 +338,47 @@ def shortened(summary: str) -> str:
     return head[:10 + m.end()] if m else head.rstrip() + "…"
 
 
+def shortened_title(title: str) -> str:
+    limit = TOPIC_TITLE_LIMIT
+    parts = [p.strip().strip("…") for p in title.split(" / ")]
+    parts = [p for p in parts if p]
+    if not parts:
+        return title
+    if len(parts) == 1:
+        one = parts[0]
+        return one if len(one) <= limit else one[:limit].strip() + "…"
+    kept = []
+    length = 0
+    for p in parts:
+        nxt = len(p) if not kept else length + 3 + len(p)
+        if kept and nxt > limit:
+            break
+        kept.append(p)
+        length = nxt
+    out = " / ".join(kept)
+    if len(kept) < len(parts):
+        base = out[:limit].strip() if len(out) > limit else out
+        return base + "…"
+    return out
+
+
+def joined_summary(a: str, b: str) -> str:
+    limit = TOPIC_SUMMARY_LIMIT
+    if not a:
+        return shortened(b)
+    if not b:
+        return shortened(a)
+    gap = "" if a[-1] in "。！？；" else " "
+    combined = a + gap + b
+    if len(combined) <= limit:
+        return combined
+    head = combined[:limit]
+    end = max((i for i, c in enumerate(head) if c in "。！？；.!?;"), default=-1)
+    if end >= 10:
+        return head[:end + 1]
+    return shortened(combined)
+
+
 def merge(old: list, frozen: int, returned: list) -> list:
     kept = list(old[:frozen])
     fixed = {t.title for t in kept}
@@ -344,11 +386,21 @@ def merge(old: list, frozen: int, returned: list) -> list:
     tail = own if not kept else own[-(len(old) - len(kept) + 1):]
     if not tail:
         return old
-    tail = [replace(t, summary=shortened(t.summary)) for t in tail]
-    tail = capped(tail, LIVE_MAX_TOPICS - min(len(kept), 1))
+    floor = kept[-1].start if kept else 0.0
+    fixed_tail = []
+    for t in tail:
+        start = max(floor, t.start)
+        pt = t.pointTimes
+        if pt is not None:
+            valid = [x if x is not None and x >= floor else None for x in pt]
+            pt = valid if any(x is not None for x in valid) else None
+        fixed_tail.append(replace(t, start=start, title=shortened_title(t.title),
+                                  summary=shortened(t.summary), pointTimes=pt))
+        floor = start
+    tail = capped(fixed_tail, LIVE_MAX_TOPICS - min(len(kept), 1))
     while len(kept) + len(tail) > LIVE_MAX_TOPICS and len(kept) >= 2:
         ends = [t.start for t in kept[1:]] + [tail[0].start]
-        i = min(range(len(kept) - 1), key=lambda j: ends[j + 1] - kept[j].start)
+        i = min(range(len(kept) - 1), key=lambda j: max(0.0, ends[j + 1] - kept[j].start))
         kept[i] = joined(kept[i], kept[i + 1])
         del kept[i + 1]
     return capped(kept + tail, LIVE_MAX_TOPICS)
@@ -358,8 +410,8 @@ def joined(a: NoteTopic, b: NoteTopic) -> NoteTopic:
     from_a = min(len(a.points), max(2, 4 - len(b.points)))
     from_b = min(len(b.points), 4 - from_a)
     times = [a.point_time(i) for i in range(from_a)] + [b.point_time(i) for i in range(from_b)]
-    gap = "" if not a.summary or a.summary[-1] in "。！？；" else " "
-    return NoteTopic(start=a.start, title="%s / %s" % (a.title, b.title), summary=a.summary + gap + b.summary,
+    return NoteTopic(start=a.start, title=shortened_title("%s / %s" % (a.title, b.title)),
+                     summary=joined_summary(a.summary, b.summary),
                      points=a.points[:from_a] + b.points[:from_b], fishbone=a.fishbone or b.fishbone,
                      pointTimes=times if any(x is not None for x in times) else None)
 
@@ -382,18 +434,44 @@ def carry_times(old: MeetingNotes, nxt: MeetingNotes) -> None:
             pt = t.point_time(i)
             if pt is not None:
                 known.setdefault(p, pt)
-    for t in nxt.topics:
-        times = [_min(t.point_time(i), known.get(p)) for i, p in enumerate(t.points)]
+    for ti, t in enumerate(nxt.topics):
+        floor = nxt.topics[ti - 1].start if ti > 0 else 0.0
+        if t.start < floor:
+            t.start = floor
+        times = []
+        for i, p in enumerate(t.points):
+            cands = [x for x in (t.point_time(i), known.get(p)) if x is not None and x >= floor]
+            times.append(min(cands) if cands else None)
         t.pointTimes = times if any(x is not None for x in times) else None
         first = min((x for x in times if x is not None), default=None)
         if first is not None and first < t.start:
-            t.start = first
+            t.start = max(floor, first)
     items = {}
     for i in old.conclusions + old.todos:
-        if i.t is not None:
-            items.setdefault(i.text, i.t)
+        if i.t is not None or i.support > 0:
+            items.setdefault(i.text, (i.t, i.support))
     for i in nxt.conclusions + nxt.todos:
-        i.t = _min(i.t, items.get(i.text))
+        prev = items.get(i.text)
+        if prev is not None:
+            i.t = _min(i.t, prev[0])
+            if i.support == 0:
+                i.support = prev[1]
+    branches = {}
+    for t in old.topics:
+        if t.fishbone is None:
+            continue
+        for b in t.fishbone.branches:
+            if b.t is not None or b.support > 0:
+                branches.setdefault(b.label + "\x1f" + b.detail, (b.t, b.support))
+    for t in nxt.topics:
+        if t.fishbone is None:
+            continue
+        for b in t.fishbone.branches:
+            prev = branches.get(b.label + "\x1f" + b.detail)
+            if prev is not None:
+                b.t = _min(b.t, prev[0])
+                if b.support == 0:
+                    b.support = prev[1]
 
 
 def written(notes: MeetingNotes, language: str) -> bool:
@@ -425,8 +503,9 @@ def prompt(notes: MeetingNotes, lines: list, frm: int, language: str, final: boo
         p += "Current notes (JSON%s):\n%s\n\n" % (", latest topics only" if frozen > 0 else "", current)
     if context < frm:
         p += "Already covered (context only):\n" + "\n".join(line(i) for i in range(context, frm)) + "\n\n"
-    p += ("%s (id, mm:ss, speaker 对方=the other side / 你=me / a name or 说话人N=one person on the other side, told apart by voice and possibly wrong / 未识别=someone on the other side not identified, text). Speech recognition makes mistakes, often in names: correct them from context, and write a public figure's name as the news spells it.\n"
-          % ("Transcript" if final else "New lines"))
+    start_hint = ", starting at L%d" % (frm + 1) if frm > 0 else ""
+    p += ("%s (exact line id as shown in brackets%s, mm:ss, speaker 对方=the other side / 你=me / a name or 说话人N=one person on the other side, told apart by voice and possibly wrong when several people share a mic / 未识别=someone on the other side not identified, text). Speech recognition makes mistakes, often in names: correct them from context, and write a public figure's name as the news spells it. Distinguish greetings (\"大家好，X老师好，我是Y\" means the speaker is Y, not X), and if a new person introduces themselves under an existing 说话人N, attribute their remarks to their own name.\n"
+          % ("Transcript" if final else "New lines", start_hint))
     p += "\n".join(line(i) for i in range(frm, len(lines)))
     if final and frm < len(lines):
         span = lines[-1].t - lines[frm].t
@@ -456,9 +535,9 @@ def _format(language: str, voices: bool, final: bool, frozen: int) -> str:
             "- Topics in time order, %s. A topic is a stretch of the meeting, usually 3-10 minutes, not a single remark: start a new one only when the subject clearly changes and the current topic started at least 2 minutes before the newest line%s. Otherwise add to the current one, and merge small neighbouring topics. Keep earlier topics as they are unless new lines correct them. The last topic is the one being discussed now.\n"
             "- A topic's summary is one sentence on the whole topic, at most 40 Chinese characters or 25 words: as the topic grows, rewrite it; never append to it or narrate what came next (\"最新\", \"又\", \"补充\", \"then\", \"later\").\n"
             "- At most 4 points per topic, each one short phrase. Merge rather than repeat.\n"
-            "- At most 5 conclusions and only real to-dos (often none).\n"
-            "- Add a fishbone only to a topic that discusses causes, reasons or factors (3-5 branches); otherwise null.\n"
-            "- Every topic, point, branch, conclusion and to-do needs evidence: the ids of the lines that say it. Never state anything the transcript does not say.\n"
+            "- At most 5 conclusions across the whole meeting (keep important earlier takeaways rather than replacing them with minor remarks from the last lines) and only real to-dos (often none).\n"
+            "- Add a fishbone (with a clear non-empty question and 3-5 branches) only to a topic that genuinely analyses multiple causes, reasons or factors of a problem; leave it null on introductions, narratives and most topics.\n"
+            "- Every topic, point, branch, conclusion and to-do needs evidence: the exact bracketed ids (e.g. L12) of the lines that say it. Never state anything the transcript does not say. Never write raw labels like \"未识别\" or \"未识别者\" in the notes.\n"
             "- terms: at most 10 in total, replacing less useful ones rather than adding: first names the transcript misspells (heard), then the people, places and jargon a reader would not know. Leave out what everyone knows (a famous company, index or politician) unless it was misheard. name is the correct spelling in the transcript's language (no translation in brackets); heard lists only the wrong forms the transcript used, and only of that same thing: a name said again and again in one spelling that context doesn't tie to a known one (\"我们 twoty\", \"our platform\") is a thing of its own, its own term with that spelling, not a mishearing of a similar name; note is a few words.\n"
             "- Write the meeting title and every summary, title, point, branch, conclusion and to-do in %s, even when the transcript is in another language. Only term names keep the transcript's spelling.\n"
             "- Write about what was said, never about the transcript or recognition quality.\n"
@@ -510,7 +589,7 @@ def thinned(topics: list, count: int, end: float) -> list:
         pairs = range(len(topics) - 1)
         same = next((i for i in pairs if subject(topics[i].title) == subject(topics[i + 1].title)), None)
         i = same if same is not None else min(
-            pairs, key=lambda j: (topics[j + 2].start if j + 2 < len(topics) else end) - topics[j].start)
+            pairs, key=lambda j: max(0.0, (topics[j + 2].start if j + 2 < len(topics) else end) - topics[j].start))
         one = joined(topics[i], topics[i + 1])
         if same is not None:
             one = replace(one, title=topics[i].title, summary=topics[i].summary)
@@ -589,12 +668,21 @@ def parse(raw: str, times: list, started_at: float) -> MeetingNotes | None:
         fish = None
         f = obj(t.get("fishbone"))
         if f is not None:
-            branches = [FishboneBranch(label=s(br.get("label")), detail=s(br.get("detail")),
-                                       t=time_of(br.get("evidence")) if line_numbers(br.get("evidence")) else num(br.get("t")),
-                                       support=len(line_numbers(br.get("evidence")))) for br in objects(f.get("branches"))]
-            branches = [x for x in branches if x.label]
-            if len(branches) >= 2:
-                fish = Fishbone(s(f.get("question")), branches)
+            branches = []
+            for br in objects(f.get("branches")):
+                label = s(br.get("label"))
+                if not label:
+                    continue
+                ev = len(line_numbers(br.get("evidence")))
+                prev_sup = jsonfmt.integer(br.get("support")) or 0
+                bt = time_of(br.get("evidence")) if ev else num(br.get("t"))
+                sup = ev if ev > 0 else (max(0, prev_sup) if bt is not None else 0)
+                branches.append(FishboneBranch(label=label, detail=s(br.get("detail")), t=bt, support=sup))
+                if len(branches) == 5:
+                    break
+            question = s(f.get("question"))
+            if len(branches) >= 2 and (question or any(b.support > 0 for b in branches)):
+                fish = Fishbone(question, branches)
         points, point_times = [], []
         for p in arr(t.get("points")):
             po = obj(p)

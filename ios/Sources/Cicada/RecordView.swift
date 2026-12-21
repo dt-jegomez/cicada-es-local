@@ -61,15 +61,52 @@ struct RecordView: View {
                     TranscriptList(session: session, playing: player.lineID(in: session), focus: picked ?? playingNumber(voicesOn ? TranscriptExport.speakerNumbers(session) : [:]), dimOthers: picked != nil,
                                    playable: player.available, terms: searchTerms, found: currentMatch) { player.play(from: $0) }
                 case .notes:
-                    if notes.generatingID == session.id {
+                    let live = session.id == model.store.liveID
+                    let generating = notes.generatingID == session.id
+                    if let n = session.notes, !n.isEmpty {
+                        if !live, generating {
+                            HStack(spacing: 10) {
+                                ProgressView().tint(Ink.secondary)
+                                Text("正在整理完整版纪要…").font(.subheadline).foregroundStyle(Ink.secondary)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Ink.ground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .padding(.top, 14)
+                        } else if !live, !n.final {
+                            HStack(spacing: 10) {
+                                Text("速记版纪要 · 完整版还没生成").font(.subheadline).foregroundStyle(Ink.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                Button {
+                                    if ling.hasKey { model.generateNotes(session.id) }
+                                    else { model.selection = nil; model.searchPath = []; model.tab = .settings; model.showSettings = true }
+                                } label: {
+                                    Text(ling.hasKey ? L("整理完整版") : L("去填 key")).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                                        .padding(.horizontal, 14).frame(minHeight: 32)
+                                        .background(Ink.ink, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .frame(minHeight: 44)
+                                .disabled(ling.hasKey && notes.generatingID != nil)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Ink.ground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .padding(.top, 14)
+                        }
+                        NotesPage(notes: SpeakerLabels.named(n, SpeakerLabels.names(session)),
+                                  edit: model.editHooks(session),
+                                  onJump: { jump(to: $0, using: proxy) })
+                            .padding(.top, 18)
+                    } else if generating {
                         HStack(spacing: 10) {
                             ProgressView()
                             Text("正在整理纪要…").foregroundStyle(Ink.secondary)
                         }
                         .frame(maxWidth: .infinity).padding(.top, 40)
                     } else {
-                        NotesPage(notes: session.notes.map { SpeakerLabels.named($0, SpeakerLabels.names(session)) },
-                                  edit: model.editHooks(session))
+                        NotesPage(notes: nil, edit: model.editHooks(session))
                             .padding(.top, 18)
                     }
                 }
@@ -196,6 +233,12 @@ struct RecordView: View {
         let n = matches.count
         guard n > 0, model.recordPage == .transcript else { return nil }
         return SearchMatchBar(index: min(model.searchMatch, n - 1), count: n) { model.stepSearch($0, in: session) }
+    }
+
+    private func jump(to t: Double, using proxy: ScrollViewProxy) {
+        guard let id = (session.lines.first(where: { $0.t >= t - 1 }) ?? session.lines.last)?.id else { return }
+        model.recordPage = .transcript
+        DispatchQueue.main.async { withAnimation { proxy.scrollTo(id, anchor: .center) } }
     }
 
     private func playingNumber(_ numbers: [String: Int]) -> Int? {
@@ -357,8 +400,12 @@ struct TranscriptList: View {
                                     .foregroundStyle(l.speaker == "me" ? Ink.accentText : (focus == nil || mine ? Ink.ink : Ink.tertiary))
                             }
                         }
-                        Text(TranscriptSearch.highlighted(FixedText.attributed(l), terms, current: l.id == found)).font(.system(size: srcSize)).foregroundStyle(Ink.secondary).lineSpacing(2)
-                        if let d = l.dst, d != l.src, d != l.shown {
+                        let distinctDst = l.dst.flatMap { $0 != l.src && $0 != l.shown ? $0 : nil }
+                        Text(TranscriptSearch.highlighted(FixedText.attributed(l), terms, current: l.id == found))
+                            .font(.system(size: distinctDst == nil ? dstSize : srcSize))
+                            .foregroundStyle(distinctDst == nil ? Ink.ink : Ink.secondary)
+                            .lineSpacing(distinctDst == nil ? 4 : 2)
+                        if let d = distinctDst {
                             Text(TranscriptSearch.highlighted(AttributedString(d), terms, current: l.id == found)).font(.system(size: dstSize)).foregroundStyle(Ink.ink).lineSpacing(4)
                         }
                         if model.openLine == l.id {
@@ -385,7 +432,8 @@ struct TranscriptList: View {
                         }
                     }
                     Button {
-                        UIPasteboard.general.string = [l.shown, l.dst].compactMap { $0 }.joined(separator: "\n")
+                        let d = l.dst.flatMap { $0 != l.src && $0 != l.shown ? $0 : nil }
+                        UIPasteboard.general.string = [l.shown, d].compactMap { $0 }.joined(separator: "\n")
                     } label: { Label("拷贝", systemImage: "doc.on.doc") }
                 }
                 .id(l.id)
@@ -427,10 +475,11 @@ struct TranscriptList: View {
 struct NotesPage: View {
     let notes: MeetingNotes?
     var edit: NotesEditHooks? = nil
+    var onJump: ((Double) -> Void)? = nil
     @ScaledMetric(relativeTo: .callout) private var size: CGFloat = 16
 
     var body: some View {
-        if let n = notes, !n.summary.isEmpty || !n.topics.isEmpty {
+        if let n = notes, !n.isEmpty {
             VStack(alignment: .leading, spacing: 22) {
                 if !n.summary.isEmpty {
                     block("总结") {
@@ -444,8 +493,8 @@ struct NotesPage: View {
                         ForEach(n.topics) { t in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(TranscriptExport.clock(t.start)).font(.caption.monospacedDigit()).foregroundStyle(Ink.link)
-                                    Text(t.title).font(.system(size: size, weight: .semibold))
+                                    timeLink(t.start)
+                                    Text(NotesEngine.shortenedTitle(t.title)).font(.system(size: size, weight: .semibold))
                                 }
                                 if !t.summary.isEmpty {
                                     Text(t.summary).font(.subheadline).foregroundStyle(Ink.secondary).lineSpacing(3)
@@ -469,6 +518,8 @@ struct NotesPage: View {
                                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                                     Text("\(i + 1)").font(.system(size: size, weight: .bold)).foregroundStyle(Ink.link)
                                     Text(c.text).font(.system(size: size)).lineSpacing(3)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if let t = c.t { timeLink(t) }
                                 }
                             }
                         }
@@ -501,6 +552,17 @@ struct NotesPage: View {
             .textSelection(.enabled)
         } else {
             Text("这场会议还没有纪要").foregroundStyle(Ink.secondary).frame(maxWidth: .infinity).padding(.top, 40)
+        }
+    }
+
+    @ViewBuilder private func timeLink(_ t: Double) -> some View {
+        if let onJump {
+            Button { onJump(t) } label: {
+                Text(TranscriptExport.clock(t)).font(.caption.monospacedDigit()).foregroundStyle(Ink.link)
+            }
+            .buttonStyle(.plain)
+        } else {
+            Text(TranscriptExport.clock(t)).font(.caption.monospacedDigit()).foregroundStyle(Ink.link)
         }
     }
 

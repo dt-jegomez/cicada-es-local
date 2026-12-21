@@ -546,7 +546,10 @@ struct NotesWindowView: View {
                     Text(endedText).font(.system(size: 13, weight: .semibold)).lineLimit(2)
                 }
                 HStack(spacing: 8) {
-                    if let id = session?.id, let other = otherNotesLanguage(id) {
+                    if let id = session?.id, !engine.notes.isEmpty, !engine.notes.final, model.ling.hasKey {
+                        SoftButton(L("整理完整版")) { engine.generate(for: id) }
+                            .disabled(engine.state == .updating)
+                    } else if let id = session?.id, let other = otherNotesLanguage(id) {
                         let name = targetName(other.code)
                         SoftButton(name.first?.isASCII == true ? L("改用 \(name) 重新整理") : L("改用\(name)重新整理")) {
                             model.regenerateNotes(id, choice: other.choice)
@@ -578,6 +581,7 @@ struct NotesWindowView: View {
         guard session != nil else { return L("现在没有在记录") }
         if engine.state == .updating { return L("会议已结束，正在整理完整版纪要…") }
         if engine.state == .noKey || engine.notes.isEmpty { return L("会议已结束，文字记录已保存") }
+        if !engine.notes.final { return L("会议已结束，速记版纪要已保存") }
         return L("会议已结束，完整版纪要已整理好 · ") + targetName(model.notesLanguageCode(session?.id ?? ""))
     }
 

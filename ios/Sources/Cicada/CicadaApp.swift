@@ -275,6 +275,7 @@ final class AppModel: ObservableObject {
         room.onMeeting = { [weak self] began in if began { self?.diagnostics.begin() } else { self?.diagnostics.end() } }
         translator.onFixes = { [weak self] text, edits in self?.fixes.received(text, edits) }
         room.onHeard = { [weak self] session, line in self?.fixes.applyKnown(lineID: line, in: session) }
+        room.onRefined = { [weak self] session, line in self?.fixes.reconcile(lineID: line, in: session) }
     }
 
     func makeFixes() -> LiveFixes {

@@ -138,8 +138,10 @@ final class Voiceprints: @unchecked Sendable {
 
 struct VoiceClusterer {
     static let newSeconds = 2.0
-    static let join: Float = 0.5
-    static let startNew: Float = 0.5
+    static let join: Float = 0.56
+    static let startNew: Float = 0.52
+    static let adaptSeconds = 1.5
+    static let adaptSimilarity: Float = 0.64
 
     private(set) var sums: [[Float]] = []
 
@@ -186,7 +188,9 @@ struct VoiceClusterer {
             if sim > bestSim { bestSim = sim; best = i }
         }
         if best >= 0, bestSim >= Self.join {
-            vDSP_vadd(sums[best], 1, v, 1, &sums[best], 1, vDSP_Length(v.count))
+            if seconds >= Self.adaptSeconds, bestSim >= Self.adaptSimilarity {
+                vDSP_vadd(sums[best], 1, v, 1, &sums[best], 1, vDSP_Length(v.count))
+            }
             return best
         }
         if seconds >= Self.newSeconds, sums.isEmpty || bestSim < Self.startNew {
@@ -304,7 +308,18 @@ enum SpeakerLabels {
         }
         var n = notes
         n.summary = swap(n.summary)
-        n.topics = n.topics.map { t in var t = t; t.title = swap(t.title); t.summary = swap(t.summary); t.points = t.points.map(swap); return t }
+        n.topics = n.topics.map { t in
+            var t = t
+            t.title = swap(t.title)
+            t.summary = swap(t.summary)
+            t.points = t.points.map(swap)
+            if var f = t.fishbone {
+                f.question = swap(f.question)
+                f.branches = f.branches.map { var b = $0; b.label = swap(b.label); b.detail = swap(b.detail); return b }
+                t.fishbone = f
+            }
+            return t
+        }
         n.conclusions = n.conclusions.map { var i = $0; i.text = swap(i.text); i.owner = i.owner.map(swap); return i }
         n.todos = n.todos.map { var i = $0; i.text = swap(i.text); i.owner = i.owner.map(swap); return i }
         return n
@@ -424,10 +439,14 @@ final class SpeakerTagger {
 // MARK: - Names from the conversation
 
 enum SpeakerNameGuess {
+    static func sample(_ lines: [TranscriptLine]) -> [TranscriptLine] {
+        lines.count <= 400 ? lines : Array(lines.prefix(120) + lines.suffix(280))
+    }
+
     static func content(_ s: Session) -> String? {
         let numbers = SpeakerLabels.numbers(s)
         guard !numbers.isEmpty else { return nil }
-        let lines = s.lines.suffix(400)
+        let lines = sample(s.lines)
         var out = "Meeting transcript. Speakers: 你 = the user; 说话人N = one person on the other side, told apart by voice; 对方 = someone on the other side, not identified.\n"
         for (i, l) in lines.enumerated() {
             let who = l.speaker == "me" ? "你" : numbers[l.id].map { "说话人\($0)" } ?? "对方"
@@ -440,7 +459,11 @@ enum SpeakerNameGuess {
     Who are the people labelled 说话人N? Name one only when the transcript makes it clear: they \
     introduce themselves on a line labelled with their own 说话人N; someone addresses them by name just \
     before or after they speak ("Thanks, George" right after 说话人1's answer: 说话人1 is George); \
-    or others name them as they speak. A name on a 对方 line, or far from any line of 说话人N (an advert, \
+    or others name them as they speak. Greeting someone else at the start of their own turn ("Hi Sarah, \
+    I'm Tom" or "大家好，肖老师好，我是左屏") names the person greeted, not the speaker (the speaker is Tom / 左屏). \
+    Never invent or extrapolate a nickname from a common word (e.g. "庞杂" is an adjective, not a name "庞哥"). \
+    If two different people introduce themselves on lines with the same 说话人N, leave that 说话人N out. \
+    A name on a 对方 line, or far from any line of 说话人N (an advert, \
     a clip, people introducing themselves on another show), is not theirs. Speech recognition writes \
     names by ear and often misspells them: for a public figure (an official, an executive, a presenter) \
     recognisable from the name and what is said, write the name as the news spells it ("Jensen Hwang" \
@@ -453,6 +476,11 @@ enum SpeakerNameGuess {
 
     static let evidenceReach = 2
 
+    static func isSelfGreeting(_ name: String, in text: String) -> Bool {
+        guard text.contains("\(name)好") else { return false }
+        return !["叫\(name)", "是\(name)", "叫我\(name)"].contains(where: { text.contains($0) })
+    }
+
     static func read(_ reply: String, _ s: Session) -> (found: [Int: VoiceGuess], refuted: [Int: String]) {
         var text = reply
         if let a = text.firstIndex(of: "{"), let b = text.lastIndex(of: "}"), a < b { text = String(text[a...b]) }
@@ -460,7 +488,7 @@ enum SpeakerNameGuess {
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = obj["speakers"] as? [[String: Any]] else { return ([:], [:]) }
         let voiceOf = Dictionary(uniqueKeysWithValues: SpeakerLabels.voiceNumbers(s).map { ($1, $0) })
-        let lines = Array(s.lines.suffix(400))
+        let lines = sample(s.lines)
         func count(_ v: Int) -> Int { s.lines.filter { $0.voice == v }.count }
         var out: [Int: VoiceGuess] = [:], refuted: [Int: String] = [:]
         for item in list {
@@ -470,6 +498,7 @@ enum SpeakerNameGuess {
             let e = (item["evidence"] as? String) ?? "\(item["evidence"] ?? "")"
             guard let i = Int(String(e.drop(while: { !$0.isNumber }).prefix(while: \.isNumber))).map({ $0 - 1 }),
                   lines.indices.contains(i),
+                  !(lines[i].voice == v && isSelfGreeting(name, in: lines[i].shown)),
                   lines[max(0, i - evidenceReach)...min(lines.count - 1, i + evidenceReach)]
                       .contains(where: { $0.speaker == "them" && $0.voice == v }) else {
                 refuted[v] = name

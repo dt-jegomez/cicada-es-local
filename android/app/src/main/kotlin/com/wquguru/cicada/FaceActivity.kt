@@ -111,7 +111,7 @@ class FaceActivity : Activity() {
         if (key == shown) return
         shown = key
         val mine = line?.speaker == "me"
-        val translated = line?.dst?.takeIf { it.isNotEmpty() && it != line.shown }
+        val translated = line?.dst?.takeIf { it.isNotEmpty() && it != line.shown && it != line.src }
         theirLabel.text = NotesViews.languageName(their)
         theirText.text = when { line == null -> "…"; mine -> translated ?: "…"; else -> line.shown }
         myLabel.text = (if (mine) L("你 · 同传") else if (line == null) L("你") else L("对方")) + " · " + NotesViews.languageName(mineLang)

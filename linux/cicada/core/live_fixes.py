@@ -101,6 +101,25 @@ class LiveFixes:
             if l is not None:
                 self._set(self._known(l.src, l.fixes or []), line_id, sid)
 
+    def reconcile(self, line_id: str, sid: str) -> None:
+        with self._gate:
+            l = self.store.line(sid, line_id)
+            if l is None:
+                return
+            kept = []
+            for f in l.fixes or []:
+                if f.off is True:
+                    if f.from_ in l.src:
+                        kept.append(f)
+                    continue
+                if correction.word(f.from_, l.src) >= 0 or f.from_ in l.src:
+                    kept.append(f)
+                    continue
+                cf, ct = correction.core(f.from_, f.to)
+                if len(cf) >= 2 and ct and cf != f.from_ and (correction.word(cf, l.src) >= 0 or cf in l.src):
+                    kept.append(LineFix(cf, ct, f.ask, f.off, f.user))
+            self._set(self._known(l.src, kept) if self.settings.fixMisheard else kept, line_id, sid)
+
     def _known(self, src: str, fixes: list) -> list:
         out = list(fixes)
         for t in self.vocabulary.snapshot():
